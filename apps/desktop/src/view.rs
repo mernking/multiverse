@@ -388,7 +388,7 @@ fn layers_panel(state: &AppState) -> Element<'_, Message> {
         ),
         text("Layers").size(12).color(theme::TEXT),
         space::horizontal().width(Length::Fill),
-        icon_button("eye", Message::ToggleLayersPanel, false),
+        icon_button("x", Message::ToggleLayersPanel, false),
     ]
     .spacing(6)
     .align_y(alignment::Vertical::Center);
@@ -397,7 +397,7 @@ fn layers_panel(state: &AppState) -> Element<'_, Message> {
         column![
             header,
             scrollable(column(rows).spacing(2)).height(Length::Fill),
-            icon_button("plus", Message::AddLayer, false),
+            icon_button("list-plus", Message::AddLayer, false),
         ]
         .spacing(6),
     )

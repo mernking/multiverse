@@ -36,7 +36,7 @@ icons! {
     "square", "circle", "slash", "ruler", "type", "pipette",
     "zoom-in", "zoom-out", "rotate-ccw", "maximize", "save",
     "undo", "redo", "plus", "minus", "layers", "eye", "eye-off",
-    "grid-3x3", "chevron-left", "chevron-right", "trash",
+    "grid-3x3", "chevron-left", "chevron-right", "trash", "x", "list-plus",
 }
 
 /// Registry cache
