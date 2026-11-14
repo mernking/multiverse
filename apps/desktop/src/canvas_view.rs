@@ -290,16 +290,7 @@ impl CanvasView<'_> {
                     return;
                 }
                 let brush_color = theme::to_iced(self.state.brush_color);
-                let path = Path::new(|builder| {
-                    for (index, point) in points.iter().enumerate() {
-                        let screen = to_screen(canvas, viewport, *point);
-                        if index == 0 {
-                            builder.move_to(screen);
-                        } else {
-                            builder.line_to(screen);
-                        }
-                    }
-                });
+                let path = segments_to_iced(canvas, viewport, &creative_geometry::smooth_segments(points));
                 frame.stroke(
                     &path,
                     Stroke::default()
@@ -379,6 +370,9 @@ fn path_to_iced(
         }
     })
 }
+
+/// Alias kept for the preview path builder
+use path_to_iced as segments_to_iced;
 
 /// Convert a shape geometry into an iced path
 fn shape_to_iced(

@@ -1,6 +1,5 @@
 //! Message handling (update) for the Creative Engine desktop shell.
 
-use creative_canvas::{ShapeTool, Tool};
 use creative_domain::Point2;
 use creative_input::{
     InputDeviceType, Modifiers, PointerButton, PointerEvent, PointerEventType, RawKeyEvent,
@@ -31,6 +30,8 @@ pub fn update(state: &mut AppState, message: Message) {
         }
         Message::Tool(tool) => {
             state.active_tool = tool;
+            // Concepts closes the wheel after picking a tool
+            state.wheel_open = false;
             let _ = state.engine.set_tool(document, tool);
         }
         Message::Color(color) => {
@@ -70,6 +71,18 @@ pub fn update(state: &mut AppState, message: Message) {
         }
         Message::ToggleLayersPanel => {
             state.layers_panel_open = !state.layers_panel_open;
+        }
+        Message::ToggleGrid => {
+            if let Some(doc_state) = state.engine.document_mut(document) {
+                let show = doc_state.canvas.show_grid();
+                doc_state.canvas.set_show_grid(!show);
+            }
+        }
+        Message::ToggleWheel => {
+            state.wheel_open = !state.wheel_open;
+        }
+        Message::WheelPage(page) => {
+            state.wheel_page = page;
         }
         Message::ToggleLayerVisible(layer_id) => {
             if let Some(doc_state) = state.engine.document_mut(document) {
@@ -206,21 +219,7 @@ fn pointer_event(msg: PointerMsg) -> PointerEvent {
     }
 }
 
-/// Tools offered in the floating toolbar: (label, tool)
-pub const TOOLBAR: &[(&str, Tool)] = &[
-    ("Select", Tool::Select),
-    ("Pan", Tool::Pan),
-    ("Pen", Tool::Pen),
-    ("Pencil", Tool::Pencil),
-    ("Brush", Tool::Brush),
-    ("Eraser", Tool::Eraser),
-    ("Rect", Tool::Shape(ShapeTool::Rectangle)),
-    ("Ellipse", Tool::Shape(ShapeTool::Ellipse)),
-    ("Line", Tool::Shape(ShapeTool::Line)),
-    ("Measure", Tool::Measure),
-];
-
-/// Colour swatches shown in the bottom bar
+/// Colour swatches shown in the strip under the tool wheel
 pub const SWATCHES: &[creative_domain::Color] = &[
     creative_domain::Color {
         r: 0.10,

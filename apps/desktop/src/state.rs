@@ -4,6 +4,8 @@ use creative_application::{AppConfig, Application};
 use creative_canvas::Tool;
 use creative_domain::{Color, DocumentId};
 
+use crate::theme;
+
 /// The desktop application state.
 ///
 /// Wraps the shared engine (`creative_application::Application`) together
@@ -21,6 +23,10 @@ pub struct AppState {
     pub brush_color: Color,
     /// Whether the layers panel is open
     pub layers_panel_open: bool,
+    /// Whether the radial tool wheel is expanded
+    pub wheel_open: bool,
+    /// Current tool wheel page (0 = drawing, 1 = shapes/navigation)
+    pub wheel_page: usize,
     /// Size of the canvas area in logical pixels
     pub canvas_size: (f32, f32),
     /// Last status message shown in the title bar
@@ -40,9 +46,24 @@ impl AppState {
         // Match the default window size declared in main.rs
         let _ = engine.resize(document, 1280, 800, 1.0);
 
+        // Paper-toned canvas, like the Concepts workspace
         let doc_state = engine
-            .document(document)
+            .document_mut(document)
             .expect("document just created");
+        doc_state.canvas.set_background_color([
+            theme::PAPER.r,
+            theme::PAPER.g,
+            theme::PAPER.b,
+            1.0,
+        ]);
+        doc_state.canvas.set_grid_color([
+            theme::PAPER_GRID.r,
+            theme::PAPER_GRID.g,
+            theme::PAPER_GRID.b,
+            theme::PAPER_GRID.a,
+        ]);
+
+        let doc_state = engine.document(document).expect("document just created");
 
         let active_tool = doc_state.canvas.active_tool();
         let brush_size = doc_state
@@ -63,6 +84,8 @@ impl AppState {
             brush_size,
             brush_color,
             layers_panel_open: true,
+            wheel_open: false,
+            wheel_page: 0,
             canvas_size: (1280.0, 800.0),
             status: String::from("Ready"),
         }

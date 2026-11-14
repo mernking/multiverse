@@ -24,3 +24,5 @@ Thumbs.db
 .env
 .env.local
 crates/assets/lucide-icons-1.68.0.zip
+.zed/
+Pasted image*.png

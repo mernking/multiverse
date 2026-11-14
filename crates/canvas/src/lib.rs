@@ -378,6 +378,8 @@ impl Canvas {
     pub fn show_grid(&self) -> bool { self.state.config.show_grid }
     pub fn set_show_grid(&mut self, show: bool) { self.state.config.show_grid = show; }
     pub fn set_grid_spacing(&mut self, spacing: f64) { self.state.config.grid_spacing = spacing; }
+    pub fn set_background_color(&mut self, color: [f32; 4]) { self.state.config.background_color = color; }
+    pub fn set_grid_color(&mut self, color: [f32; 4]) { self.state.config.grid_color = color; }
 }
 
 /// Actions that can result from tool input

@@ -35,6 +35,12 @@ pub enum Message {
     ToggleLayersPanel,
     ToggleLayerVisible(LayerId),
     AddLayer,
+    /// Show or hide the canvas grid
+    ToggleGrid,
+    /// Open or close the radial tool wheel
+    ToggleWheel,
+    /// Switch the tool wheel page (0 = drawing tools, 1 = shape/nav tools)
+    WheelPage(usize),
     /// A normalized keyboard event forwarded to the engine
     Key {
         key: creative_input::Key,
