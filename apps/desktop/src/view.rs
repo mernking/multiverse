@@ -2,7 +2,7 @@
 //! chrome — a top command bar, a radial tool wheel (expandable, two pages),
 //! a colour strip, and a layers panel.
 
-use iced::widget::{button, column, container, mouse_area, opaque, row, scrollable, slider, space, stack, svg, text};
+use iced::widget::{button, column, container, mouse_area, opaque, pin, row, scrollable, slider, space, stack, svg, text};
 use iced::{Color, Element, Length, alignment};
 
 use crate::icons;
@@ -16,7 +16,9 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     stack![
         crate::canvas_view::CanvasView::view(state),
         top_bar(state),
-        left_overlay(state),
+        tool_wheel(state),
+        color_strip(state),
+        layers_panel(state),
     ]
     .into()
 }
@@ -65,11 +67,13 @@ fn top_bar(state: &AppState) -> Element<'_, Message> {
     )
     .padding([6.0, 10.0])
     .width(Length::Fill)
+    .height(Length::Shrink)
     .style(theme::panel_style);
 
     container(opaque(bar))
         .padding(8)
         .width(Length::Fill)
+        .height(Length::Shrink)
         .into()
 }
 
@@ -88,30 +92,22 @@ fn zoom_label(state: &AppState) -> Element<'_, Message> {
 
 // ------------------------------------------------------------- left overlay
 
-/// Everything docked to the left edge: tool wheel, colour strip, layers
-fn left_overlay(state: &AppState) -> Element<'_, Message> {
-    stack![
-        tool_wheel(state),
-        color_strip(state),
-        layers_panel(state),
-    ]
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
-}
-
 /// Radial tool wheel, anchored below the top bar on the left edge.
 ///
 /// Collapsed: a single dark round button showing the active tool.
 /// Expanded: eight slots around the hub; page 1 holds drawing tools,
 /// page 2 holds shapes/navigation, with chevron slots to switch.
+///
+/// Every button sits in its own `pin` so only the button itself (a few
+/// dozen pixels) intercepts pointer events; the rest of the window stays
+/// live for the canvas underneath.
 fn tool_wheel(state: &AppState) -> Element<'_, Message> {
     const CENTER: (f32, f32) = (64.0, 150.0);
     const RADIUS: f32 = 78.0;
     const HUB_SIZE: f32 = 52.0;
     const SLOT_SIZE: f32 = 40.0;
 
-    let mut layers: Vec<Element<'_, Message>> = Vec::new();
+    let mut pins: Vec<Element<'_, Message>> = Vec::new();
 
     // Hub button: shows the active tool; press toggles the wheel
     let hub = round_icon_button(
@@ -120,13 +116,10 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
         HUB_SIZE,
         theme::wheel_slot_style(false),
     );
-    layers.push(
-        container(hub)
-            .padding(iced::Padding {
-                left: CENTER.0 - HUB_SIZE / 2.0,
-                top: CENTER.1 - HUB_SIZE / 2.0,
-                ..iced::Padding::default()
-            })
+    pins.push(
+        pin(hub)
+            .x(CENTER.0 - HUB_SIZE / 2.0)
+            .y(CENTER.1 - HUB_SIZE / 2.0)
             .into(),
     );
 
@@ -150,24 +143,16 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
                 theme::wheel_slot_style(is_active),
             );
 
-            layers.push(
-                container(slot)
-                    .padding(iced::Padding {
-                        left: cx - SLOT_SIZE / 2.0,
-                        top: cy - SLOT_SIZE / 2.0,
-                        ..iced::Padding::default()
-                    })
+            pins.push(
+                pin(slot)
+                    .x(cx - SLOT_SIZE / 2.0)
+                    .y(cy - SLOT_SIZE / 2.0)
                     .into(),
             );
         }
     }
 
-    opaque(
-        stack(layers)
-            .width(Length::Fill)
-            .height(Length::Fill),
-    )
-    .into()
+    stack(pins).into()
 }
 
 /// The eight wheel slots for a page: (icon, message)
@@ -326,14 +311,15 @@ fn color_strip(state: &AppState) -> Element<'_, Message> {
         .spacing(6),
     )
     .padding(8)
+    .width(Length::Shrink)
+    .height(Length::Shrink)
     .style(theme::panel_style);
 
-    container(opaque(strip))
-        .padding(iced::Padding {
-            left: 12.0,
-            top: 256.0,
-            ..iced::Padding::default()
-        })
+    // Pin the strip below the wheel; only the strip's own bounds
+    // intercept pointer events (opaque), the rest stays canvas
+    pin(opaque(strip))
+        .x(12.0)
+        .y(256.0)
         .into()
 }
 
@@ -420,11 +406,10 @@ fn layers_panel(state: &AppState) -> Element<'_, Message> {
     .height(240)
     .style(theme::panel_style);
 
-    container(opaque(panel))
-        .padding(iced::Padding {
-            left: 12.0,
-            top: 336.0,
-            ..iced::Padding::default()
-        })
+    // Pin the panel below the colour strip; only the panel's own bounds
+    // intercept pointer events, the rest stays canvas
+    pin(opaque(panel))
+        .x(12.0)
+        .y(336.0)
         .into()
 }
