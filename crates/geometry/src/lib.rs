@@ -195,6 +195,54 @@ pub struct PathGeometry {
     pub transform: creative_domain::Transform2D,
 }
 
+/// Build smooth path segments from a polyline of points.
+///
+/// Uses the quadratic-midpoint technique: each input point acts as the
+/// control point of a quadratic curve whose endpoints are the midpoints of
+/// its neighbouring segments, then converts each quadratic to an equivalent
+/// cubic (PathSegment::CubicTo). The first and last points are joined with
+/// straight lines. This turns jagged pointer samples into smooth curves,
+/// like Concepts' stroke smoothing.
+pub fn smooth_segments(points: &[Point2]) -> Vec<PathSegment> {
+    if points.len() < 2 {
+        return Vec::new();
+    }
+
+    let mut segments = vec![PathSegment::MoveTo(points[0])];
+
+    if points.len() == 2 {
+        segments.push(PathSegment::LineTo(points[1]));
+        return segments;
+    }
+
+    let mut on_curve = points[0]; // current path position
+    for window in points.windows(3) {
+        let p1 = window[1];
+        let p2 = window[2];
+        // Quadratic control is p1; the curve ends at the midpoint of p1..p2
+        let end_mid = Point2::new(
+            (p1.x + p2.x) / 2.0,
+            (p1.y + p2.y) / 2.0,
+        );
+        // Quadratic (on_curve, p1, end_mid) -> cubic control points
+        let c1 = Point2::new(
+            on_curve.x + (p1.x - on_curve.x) * 2.0 / 3.0,
+            on_curve.y + (p1.y - on_curve.y) * 2.0 / 3.0,
+        );
+        let c2 = Point2::new(
+            end_mid.x + (p1.x - end_mid.x) * 2.0 / 3.0,
+            end_mid.y + (p1.y - end_mid.y) * 2.0 / 3.0,
+        );
+        segments.push(PathSegment::CubicTo(c1, c2, end_mid));
+        on_curve = end_mid;
+    }
+
+    // Finish with a straight line to the final point
+    let last = points[points.len() - 1];
+    segments.push(PathSegment::LineTo(last));
+    segments
+}
+
 impl PathGeometry {
     pub fn new() -> Self {
         Self {

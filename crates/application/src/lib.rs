@@ -18,7 +18,7 @@ use creative_domain::DocumentSettings;
 use creative_storage::SelectionState as StorageSelectionState;
 use creative_history::{History, HistoryError};
 use creative_commands::{CommandResult, CommandError, BoxedCommand};
-use creative_geometry::{Geometry, PathGeometry, PathSegment, ShapeGeometry, ShapeType, BoundingBox, StrokeStyle};
+use creative_geometry::{Geometry, PathGeometry, PathSegment, ShapeGeometry, ShapeType, BoundingBox, StrokeStyle, smooth_segments};
 use creative_storage::{DocumentStorage, Document as StorageDocument, StorageError};
 
 use serde::{Deserialize, Serialize};
@@ -598,37 +598,38 @@ impl Application {
                         }
 
                         creative_canvas::ToolAction::DrawStroke { points } => {
-                            let mut path = PathGeometry::new();
-                            let mut points_iter = points.iter();
-                            if let Some(first) = points_iter.next() {
-                                path.segments.push(PathSegment::MoveTo(*first));
+                            // The eraser removes content instead of drawing
+                            if matches!(doc_state.canvas.active_tool(), creative_canvas::Tool::Eraser) {
+                                events.extend(Self::erase_at_points(doc_state, &points)?);
+                            } else {
+                                // Fit the raw input points into smooth cubic curves
+                                let segments = smooth_segments(&points);
+                                let mut path = PathGeometry::new();
+                                path.segments = segments;
+
+                                // Use the active brush style when available
+                                let (width, color) = doc_state.active_brush
+                                    .and_then(|id| doc_state.brush_engine.get_preset(id))
+                                    .map(|preset| (preset.base_size, preset.color))
+                                    .unwrap_or((2.0, Color::BLACK));
+
+                                path.stroke = Some(StrokeStyle {
+                                    width,
+                                    color,
+                                    ..StrokeStyle::default()
+                                });
+
+                                let (layer_id, layer_events) = Self::get_active_layer(doc_state)?;
+                                events.extend(layer_events);
+
+                                let object_id = ObjectId::new();
+                                doc_state.canvas.add_geometry(object_id, Geometry::Path(path));
+                                doc_state.layer_tree.add_object(layer_id, object_id)?;
+                                doc_state.modified = true;
+
+                                events.push(AppEvent::ObjectCreated(document_id, object_id));
+                                events.push(AppEvent::DocumentModified(document_id));
                             }
-                            for point in points_iter {
-                                path.segments.push(PathSegment::LineTo(*point));
-                            }
-
-                            // Use the active brush style when available
-                            let (width, color) = doc_state.active_brush
-                                .and_then(|id| doc_state.brush_engine.get_preset(id))
-                                .map(|preset| (preset.base_size, preset.color))
-                                .unwrap_or((2.0, Color::BLACK));
-
-                            path.stroke = Some(StrokeStyle {
-                                width,
-                                color,
-                                ..StrokeStyle::default()
-                            });
-
-                            let (layer_id, layer_events) = Self::get_active_layer(doc_state)?;
-                            events.extend(layer_events);
-
-                            let object_id = ObjectId::new();
-                            doc_state.canvas.add_geometry(object_id, Geometry::Path(path));
-                            doc_state.layer_tree.add_object(layer_id, object_id)?;
-                            doc_state.modified = true;
-
-                            events.push(AppEvent::ObjectCreated(document_id, object_id));
-                            events.push(AppEvent::DocumentModified(document_id));
                         }
 
                         creative_canvas::ToolAction::CreateShape { shape_type, rect } => {
@@ -816,6 +817,55 @@ impl Application {
             let layer_id = doc_state.layer_tree.add_layer(root, "Layer 1")?;
             Ok((layer_id, vec![AppEvent::LayerAdded(document_id, layer_id)]))
         }
+    }
+
+    /// Erase objects touched by an eraser drag path.
+    ///
+    /// Samples along the polyline and deletes every object hit. Objects are
+    /// removed from the canvas and from their layer (whole-object erase;
+    /// partial vector slicing is a later feature).
+    fn erase_at_points(doc_state: &mut DocumentState, points: &[Point2]) -> Result<Vec<AppEvent>, AppError> {
+        let document_id = doc_state.document.meta.id;
+        let radius = doc_state.active_brush
+            .and_then(|id| doc_state.brush_engine.get_preset(id))
+            .map(|preset| preset.base_size as f64 / 2.0)
+            .unwrap_or(2.0);
+        let tolerance = (radius * 2.0).max(5.0);
+
+        let mut hit: Vec<ObjectId> = Vec::new();
+        for point in points {
+            for id in doc_state.canvas.query_point(*point, tolerance) {
+                if !hit.contains(&id) {
+                    hit.push(id);
+                }
+            }
+        }
+
+        let mut events = Vec::new();
+        for object_id in hit {
+            // Remove from the layer that holds the object
+            let layer_ids: Vec<LayerId> = doc_state
+                .layer_tree
+                .all_layers()
+                .iter()
+                .map(|l| l.id)
+                .collect();
+            for layer_id in layer_ids {
+                if let Some(layer) = doc_state.layer_tree.get_layer(layer_id) {
+                    if layer.object_ids.contains(&object_id) {
+                        let _ = doc_state.layer_tree.remove_object(layer_id, object_id);
+                        break;
+                    }
+                }
+            }
+            doc_state.canvas.remove_geometry(object_id);
+            doc_state.modified = true;
+            events.push(AppEvent::ObjectDeleted(document_id, object_id));
+        }
+        if !events.is_empty() {
+            events.push(AppEvent::DocumentModified(document_id));
+        }
+        Ok(events)
     }
 
     /// Check and trigger autosave

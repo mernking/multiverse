@@ -36,6 +36,12 @@ pub struct CanvasConfig {
     pub background_color: [f32; 4],
     pub infinite: bool,
     pub bounds: Option<Rect>,
+    /// Stroke input smoothing in [0, 0.95].
+    ///
+    /// 0 preserves raw input; higher values low-pass filter incoming
+    /// pointer positions so strokes render as smooth curves (Concepts'
+    /// "stroke smoothing" setting).
+    pub stroke_smoothing: f32,
 }
 
 impl Default for CanvasConfig {
@@ -50,6 +56,7 @@ impl Default for CanvasConfig {
             background_color: [1.0, 1.0, 1.0, 1.0],
             infinite: true,
             bounds: None,
+            stroke_smoothing: 0.4,
         }
     }
 }
@@ -324,12 +331,23 @@ impl Canvas {
     
     pub fn tool_mouse_move(&mut self, screen_point: Point2, viewport: Viewport) {
         let world_point = self.screen_to_world(screen_point, viewport);
+        let alpha = (self.state.config.stroke_smoothing.clamp(0.0, 0.95)) as f64;
         match &mut self.state.tool_state {
             ToolState::Selecting { start: _, current } => { *current = world_point; }
             ToolState::Panning { start: _, camera_center: _ } => { if let Some(pan_start) = self.state.pan_start { let delta = Vector2::new(screen_point.x - pan_start.x, screen_point.y - pan_start.y); self.pan(delta, viewport); self.state.pan_start = Some(screen_point); } }
             ToolState::Zooming { center: _, start_zoom: _ } => {}
             ToolState::Rotating { center: _, start_angle: _ } => {}
-            ToolState::Drawing { start: _, current, points } => { *current = world_point; points.push(world_point); }
+            ToolState::Drawing { start: _, current, points } => {
+                // Low-pass filter incoming points for smoother strokes
+                let smoothed = points.last().copied()
+                    .map(|last| Point2::new(
+                        last.x + (world_point.x - last.x) * (1.0 - alpha),
+                        last.y + (world_point.y - last.y) * (1.0 - alpha),
+                    ))
+                    .unwrap_or(world_point);
+                *current = smoothed;
+                points.push(smoothed);
+            }
             ToolState::CreatingShape { start: _, current, .. } => { *current = world_point; }
             ToolState::Measuring { start: _, current } => { *current = world_point; }
             _ => {}
