@@ -19,7 +19,7 @@ use creative_storage::SelectionState as StorageSelectionState;
 use creative_history::{History, HistoryError};
 use creative_commands::{CommandResult, CommandError, BoxedCommand};
 use creative_geometry::{Geometry, PathGeometry, PathSegment, ShapeGeometry, ShapeType, BoundingBox, StrokeStyle, smooth_segments};
-use creative_storage::{DocumentStorage, Document as StorageDocument, StorageError};
+use creative_storage::{DocumentStorage, Document as StorageDocument, DocumentObject as StorageObject, StorageError};
 
 use serde::{Deserialize, Serialize};
 use serde_json;
@@ -99,6 +99,31 @@ pub struct DocumentState {
     pub active_brush: Option<BrushId>,
     pub modified: bool,
     pub last_autosave: std::time::Instant,
+    /// Explicitly selected layer (falls back to the first layer)
+    pub active_layer: Option<LayerId>,
+    /// Reversible edits (newest last); popped on undo
+    undo_stack: Vec<EditAction>,
+    /// Undone edits waiting to be redone (newest last)
+    redo_stack: Vec<EditAction>,
+}
+
+/// A reversible document edit recorded for undo/redo.
+///
+/// The geometry payload is stored inline so undo and redo can both
+/// reconstruct the exact document state without re-serialising through
+/// the command layer.
+#[derive(Debug, Clone)]
+enum EditAction {
+    /// An object was created (undo = remove, redo = re-add)
+    AddObject {
+        object_id: ObjectId,
+        layer_id: LayerId,
+        geometry: Geometry,
+    },
+    /// Objects were erased (undo = restore, redo = delete again)
+    EraseObjects {
+        objects: Vec<(ObjectId, Option<LayerId>, Geometry)>,
+    },
 }
 
 /// Main application state
@@ -311,6 +336,9 @@ impl Application {
             active_brush: first_brush,
             modified: false,
             last_autosave: std::time::Instant::now(),
+            active_layer: None,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
         };
 
         self.documents.insert(doc_id, doc_state);
@@ -327,6 +355,14 @@ impl Application {
         let doc_id = document.meta.id;
 
         let canvas = Canvas::new(doc_id, self.config.canvas_config.clone());
+
+        // Restore geometry content saved with the document
+        let mut canvas = canvas;
+        for (object_id, object) in &document.objects {
+            if let Some(geometry) = document.geometries.get(&object.geometry_id) {
+                canvas.add_geometry(*object_id, geometry.clone());
+            }
+        }
 
         let journal_path = std::env::temp_dir().join(format!("creative-engine-history-{}.journal", doc_id.0));
         let history = History::new(doc_id, journal_path, self.config.history_max_size);
@@ -355,6 +391,9 @@ impl Application {
             active_brush: None,
             modified: false,
             last_autosave: std::time::Instant::now(),
+            active_layer: None,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
         };
 
         self.documents.insert(doc_id, doc_state);
@@ -365,13 +404,76 @@ impl Application {
         Ok(doc_id)
     }
 
+    /// Sync the serialisable document model from the live canvas and layer
+    /// tree, so saved files contain the actual content.
+    fn sync_document_model(doc_state: &mut DocumentState) {
+        doc_state.document.layers = doc_state.layer_tree.all_layers().into_iter().cloned().collect();
+
+        let geometries: Vec<(ObjectId, Geometry)> = doc_state
+            .canvas
+            .geometries()
+            .iter()
+            .map(|(id, geometry)| (*id, geometry.clone()))
+            .collect();
+
+        doc_state.document.objects.clear();
+        doc_state.document.geometries.clear();
+        for (object_id, geometry) in geometries {
+            let geometry_id = geometry.id();
+            let layer_id = doc_state
+                .layer_tree
+                .all_layers()
+                .iter()
+                .find(|layer| layer.object_ids.contains(&object_id))
+                .map(|layer| layer.id);
+            let (stroke, fill, stroke_width) = match &geometry {
+                Geometry::Path(path) => (
+                    path.stroke.as_ref().map(|s| s.color),
+                    path.fill,
+                    path.stroke.as_ref().map(|s| s.width).unwrap_or(0.0),
+                ),
+                Geometry::Shape(shape) => (
+                    shape.stroke.as_ref().map(|s| s.color),
+                    shape.fill,
+                    shape.stroke.as_ref().map(|s| s.width).unwrap_or(0.0),
+                ),
+                _ => (None, None, 0.0),
+            };
+            let object_type = match &geometry {
+                Geometry::Path(_) => creative_storage::ObjectType::Stroke,
+                Geometry::Shape(_) => creative_storage::ObjectType::Shape,
+                Geometry::Text(_) => creative_storage::ObjectType::Text,
+                Geometry::Image(_) => creative_storage::ObjectType::Image,
+                Geometry::Group(_) => creative_storage::ObjectType::Group,
+            };
+
+            doc_state.document.geometries.insert(geometry_id, geometry);
+            doc_state.document.objects.insert(object_id, StorageObject {
+                id: object_id,
+                layer_id: layer_id.unwrap_or_else(|| doc_state.layer_tree.root_id()),
+                object_type,
+                transform: Transform2D::IDENTITY,
+                style: creative_storage::ObjectStyle {
+                    fill,
+                    stroke,
+                    stroke_width,
+                    opacity: 1.0,
+                    blend_mode: BlendMode::Normal,
+                },
+                geometry_id,
+                z_index: 0,
+                visible: true,
+                locked: false,
+            });
+        }
+    }
+
     /// Save a document
     pub fn save_document(&mut self, document_id: DocumentId) -> Result<(), AppError> {
         let doc_state = self.documents.get_mut(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
 
-        // Update document from layer tree
-        doc_state.document.layers = doc_state.layer_tree.all_layers().into_iter().cloned().collect();
+        Self::sync_document_model(doc_state);
 
         // Save to default location
         let path = std::env::temp_dir().join(format!("{}.ceng", doc_state.document.meta.name));
@@ -389,8 +491,7 @@ impl Application {
         let doc_state = self.documents.get_mut(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
 
-        // Update document from layer tree
-        doc_state.document.layers = doc_state.layer_tree.all_layers().into_iter().cloned().collect();
+        Self::sync_document_model(doc_state);
 
         self.storage.save(path, &doc_state.document)?;
 
@@ -433,25 +534,87 @@ impl Application {
         })
     }
 
-    /// Undo last command
+    /// Undo the last edit
     pub fn undo(&mut self, document_id: DocumentId) -> Result<(), AppError> {
         let doc_state = self.documents.get_mut(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
 
-        doc_state.history.undo()?;
-        doc_state.modified = true;
+        Self::undo_edit(doc_state)?;
         self.emit_event(AppEvent::DocumentModified(document_id));
         Ok(())
     }
 
-    /// Redo last undone command
+    /// Redo the last undone edit
     pub fn redo(&mut self, document_id: DocumentId) -> Result<(), AppError> {
         let doc_state = self.documents.get_mut(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
 
-        doc_state.history.redo()?;
-        doc_state.modified = true;
+        Self::redo_edit(doc_state)?;
         self.emit_event(AppEvent::DocumentModified(document_id));
+        Ok(())
+    }
+
+    /// Record a reversible edit and invalidate the redo stack
+    fn record_edit(doc_state: &mut DocumentState, action: EditAction) {
+        const MAX_UNDO: usize = 256;
+        doc_state.undo_stack.push(action);
+        doc_state.redo_stack.clear();
+        if doc_state.undo_stack.len() > MAX_UNDO {
+            doc_state.undo_stack.remove(0);
+        }
+    }
+
+    /// Apply the inverse of the newest edit (undo)
+    fn undo_edit(doc_state: &mut DocumentState) -> Result<(), AppError> {
+        let action = doc_state
+            .undo_stack
+            .pop()
+            .ok_or(HistoryError::NothingToUndo)?;
+
+        match &action {
+            EditAction::AddObject { object_id, layer_id, .. } => {
+                let _ = doc_state.layer_tree.remove_object(*layer_id, *object_id);
+                doc_state.canvas.remove_geometry(*object_id);
+            }
+            EditAction::EraseObjects { objects } => {
+                for (object_id, layer_id, geometry) in objects {
+                    doc_state.canvas.add_geometry(*object_id, geometry.clone());
+                    if let Some(layer_id) = layer_id {
+                        let _ = doc_state.layer_tree.add_object(*layer_id, *object_id);
+                    }
+                }
+            }
+        }
+
+        doc_state.redo_stack.push(action);
+        doc_state.modified = true;
+        Ok(())
+    }
+
+    /// Re-apply the newest undone edit (redo)
+    fn redo_edit(doc_state: &mut DocumentState) -> Result<(), AppError> {
+        let action = doc_state
+            .redo_stack
+            .pop()
+            .ok_or(HistoryError::NothingToRedo)?;
+
+        match &action {
+            EditAction::AddObject { object_id, layer_id, geometry } => {
+                doc_state.canvas.add_geometry(*object_id, geometry.clone());
+                let _ = doc_state.layer_tree.add_object(*layer_id, *object_id);
+            }
+            EditAction::EraseObjects { objects } => {
+                for (object_id, layer_id, _) in objects {
+                    if let Some(layer_id) = layer_id {
+                        let _ = doc_state.layer_tree.remove_object(*layer_id, *object_id);
+                    }
+                    doc_state.canvas.remove_geometry(*object_id);
+                }
+            }
+        }
+
+        doc_state.undo_stack.push(action);
+        doc_state.modified = true;
         Ok(())
     }
 
@@ -623,8 +786,13 @@ impl Application {
                                 events.extend(layer_events);
 
                                 let object_id = ObjectId::new();
-                                doc_state.canvas.add_geometry(object_id, Geometry::Path(path));
+                                let geometry = Geometry::Path(path);
+                                doc_state.canvas.add_geometry(object_id, geometry.clone());
                                 doc_state.layer_tree.add_object(layer_id, object_id)?;
+                                Self::record_edit(
+                                    doc_state,
+                                    EditAction::AddObject { object_id, layer_id, geometry },
+                                );
                                 doc_state.modified = true;
 
                                 events.push(AppEvent::ObjectCreated(document_id, object_id));
@@ -639,8 +807,12 @@ impl Application {
                             events.extend(layer_events);
 
                             let object_id = ObjectId::new();
-                            doc_state.canvas.add_geometry(object_id, geometry);
+                            doc_state.canvas.add_geometry(object_id, geometry.clone());
                             doc_state.layer_tree.add_object(layer_id, object_id)?;
+                            Self::record_edit(
+                                doc_state,
+                                EditAction::AddObject { object_id, layer_id, geometry },
+                            );
                             doc_state.modified = true;
 
                             events.push(AppEvent::ObjectCreated(document_id, object_id));
@@ -710,13 +882,11 @@ impl Application {
         if event.state == creative_input::KeyState::Pressed {
             match event.key {
                 creative_input::Key::Character('z') if event.modifiers.ctrl && !event.modifiers.shift => {
-                    doc_state.history.undo()?;
-                    doc_state.modified = true;
+                    Self::undo_edit(doc_state)?;
                     events.push(AppEvent::DocumentModified(document_id));
                 }
                 creative_input::Key::Character('z') if event.modifiers.ctrl && event.modifiers.shift => {
-                    doc_state.history.redo()?;
-                    doc_state.modified = true;
+                    Self::redo_edit(doc_state)?;
                     events.push(AppEvent::DocumentModified(document_id));
                 }
                 creative_input::Key::Character('s') if event.modifiers.ctrl => {
@@ -807,6 +977,15 @@ impl Application {
     /// Get active layer ID (create one if none exists)
     fn get_active_layer(doc_state: &mut DocumentState) -> Result<(LayerId, Vec<AppEvent>), AppError> {
         let document_id = doc_state.document.meta.id;
+
+        // Prefer the layer the user selected in the layers panel
+        if let Some(layer_id) = doc_state.active_layer {
+            if doc_state.layer_tree.get_layer(layer_id).is_some() {
+                return Ok((layer_id, Vec::new()));
+            }
+            doc_state.active_layer = None;
+        }
+
         let root = doc_state.layer_tree.root_id();
         let children = doc_state.layer_tree.children(root);
 
@@ -817,6 +996,15 @@ impl Application {
             let layer_id = doc_state.layer_tree.add_layer(root, "Layer 1")?;
             Ok((layer_id, vec![AppEvent::LayerAdded(document_id, layer_id)]))
         }
+    }
+
+    /// Set the layer new content is added to
+    pub fn set_active_layer(&mut self, document_id: DocumentId, layer_id: LayerId) -> Result<(), AppError> {
+        let doc_state = self.documents.get_mut(&document_id)
+            .ok_or(AppError::DocumentNotFound(document_id))?;
+        doc_state.layer_tree.get_layer(layer_id).ok_or(AppError::LayerError(creative_layers::LayerError::NotFound(layer_id)))?;
+        doc_state.active_layer = Some(layer_id);
+        Ok(())
     }
 
     /// Erase objects touched by an eraser drag path.
@@ -842,27 +1030,35 @@ impl Application {
         }
 
         let mut events = Vec::new();
+        let mut erased: Vec<(ObjectId, Option<LayerId>, Geometry)> = Vec::new();
         for object_id in hit {
-            // Remove from the layer that holds the object
+            // Find the layer that holds the object
             let layer_ids: Vec<LayerId> = doc_state
                 .layer_tree
                 .all_layers()
                 .iter()
                 .map(|l| l.id)
                 .collect();
+            let mut holding_layer = None;
             for layer_id in layer_ids {
                 if let Some(layer) = doc_state.layer_tree.get_layer(layer_id) {
                     if layer.object_ids.contains(&object_id) {
-                        let _ = doc_state.layer_tree.remove_object(layer_id, object_id);
+                        holding_layer = Some(layer_id);
                         break;
                     }
                 }
             }
-            doc_state.canvas.remove_geometry(object_id);
-            doc_state.modified = true;
-            events.push(AppEvent::ObjectDeleted(document_id, object_id));
+            if let Some(geometry) = doc_state.canvas.remove_geometry(object_id) {
+                if let Some(layer_id) = holding_layer {
+                    let _ = doc_state.layer_tree.remove_object(layer_id, object_id);
+                }
+                doc_state.modified = true;
+                events.push(AppEvent::ObjectDeleted(document_id, object_id));
+                erased.push((object_id, holding_layer, geometry));
+            }
         }
-        if !events.is_empty() {
+        if !erased.is_empty() {
+            Self::record_edit(doc_state, EditAction::EraseObjects { objects: erased });
             events.push(AppEvent::DocumentModified(document_id));
         }
         Ok(events)
