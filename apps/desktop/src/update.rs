@@ -72,17 +72,52 @@ pub fn update(state: &mut AppState, message: Message) {
         Message::ToggleLayersPanel => {
             state.layers_panel_open = !state.layers_panel_open;
         }
+        Message::SelectLayer(layer_id) => {
+            state.active_layer = Some(layer_id);
+            if let Some(doc_state) = state.engine.document_mut(document) {
+                doc_state.active_layer = Some(layer_id);
+            }
+        }
         Message::ToggleGrid => {
             if let Some(doc_state) = state.engine.document_mut(document) {
                 let show = doc_state.canvas.show_grid();
                 doc_state.canvas.set_show_grid(!show);
             }
         }
-        Message::ToggleWheel => {
-            state.wheel_open = !state.wheel_open;
-        }
         Message::WheelPage(page) => {
             state.wheel_page = page;
+        }
+        Message::WheelPress => {
+            state.wheel_drag = Some(crate::state::WheelDrag {
+                start: None,
+                origin: state.wheel_pos,
+                moved: false,
+            });
+        }
+        Message::WheelDrag(x, y) => {
+            if let Some(drag) = &mut state.wheel_drag {
+                let (sx, sy) = match drag.start {
+                    Some(start) => start,
+                    None => {
+                        drag.start = Some((x, y));
+                        return;
+                    }
+                };
+                let (dx, dy) = (x - sx, y - sy);
+                if !drag.moved && dx.hypot(dy) < 6.0 {
+                    return;
+                }
+                drag.moved = true;
+                state.wheel_pos = (drag.origin.0 + dx, drag.origin.1 + dy);
+            }
+        }
+        Message::WheelRelease => {
+            if let Some(drag) = state.wheel_drag.take() {
+                if !drag.moved {
+                    // A plain click on the hub toggles the wheel
+                    state.wheel_open = !state.wheel_open;
+                }
+            }
         }
         Message::ToggleLayerVisible(layer_id) => {
             if let Some(doc_state) = state.engine.document_mut(document) {
@@ -100,8 +135,12 @@ pub fn update(state: &mut AppState, message: Message) {
             if let Some(doc_state) = state.engine.document_mut(document) {
                 let root = doc_state.layer_tree.root_id();
                 let name = format!("Layer {}", doc_state.layer_tree.layer_count());
-                if let Err(e) = doc_state.layer_tree.add_layer(root, name) {
-                    state.status = format!("Add layer failed: {e}");
+                match doc_state.layer_tree.add_layer(root, name) {
+                    Ok(layer_id) => {
+                        doc_state.active_layer = Some(layer_id);
+                        state.active_layer = Some(layer_id);
+                    }
+                    Err(e) => state.status = format!("Add layer failed: {e}"),
                 }
             }
         }

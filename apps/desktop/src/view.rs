@@ -13,14 +13,17 @@ use crate::update::SWATCHES;
 
 /// The whole workspace
 pub fn view(state: &AppState) -> Element<'_, Message> {
-    stack![
+    let mut layers = vec![
         crate::canvas_view::CanvasView::view(state),
         top_bar(state),
         tool_wheel(state),
         color_strip(state),
         layers_panel(state),
-    ]
-    .into()
+    ];
+    if let Some(overlay) = wheel_drag_overlay(state) {
+        layers.push(overlay);
+    }
+    stack(layers).into()
 }
 
 // ---------------------------------------------------------------- top bar
@@ -44,7 +47,7 @@ fn top_bar(state: &AppState) -> Element<'_, Message> {
         .align_y(alignment::Vertical::Center);
 
     let right = row![
-        icon_button("eye", Message::ToggleGrid, grid_on),
+        grid_button(grid_on),
         icon_button("undo", Message::Undo, false),
         icon_button("redo", Message::Redo, false),
         icon_button("save", Message::Save, false),
@@ -58,9 +61,15 @@ fn top_bar(state: &AppState) -> Element<'_, Message> {
     .spacing(4)
     .align_y(alignment::Vertical::Center);
 
+    let status = text(state.status.clone())
+        .size(10)
+        .color(theme::TEXT_MUTED);
+
     let bar = container(
         row![
-            container(left).width(Length::Fill).align_x(alignment::Horizontal::Left),
+            container(row![left, status].spacing(10))
+                .width(Length::Fill)
+                .align_x(alignment::Horizontal::Left),
             right,
         ]
         .align_y(alignment::Vertical::Center),
@@ -98,28 +107,40 @@ fn zoom_label(state: &AppState) -> Element<'_, Message> {
 /// Expanded: eight slots around the hub; page 1 holds drawing tools,
 /// page 2 holds shapes/navigation, with chevron slots to switch.
 ///
-/// Every button sits in its own `pin` so only the button itself (a few
-/// dozen pixels) intercepts pointer events; the rest of the window stays
-/// live for the canvas underneath.
+/// The whole wheel can be dragged anywhere by its hub; a short press on
+/// the hub expands/collapses it. Every button sits in its own `pin` so
+/// only the button itself (a few dozen pixels) intercepts pointer events;
+/// the rest of the window stays live for the canvas underneath.
 fn tool_wheel(state: &AppState) -> Element<'_, Message> {
-    const CENTER: (f32, f32) = (64.0, 150.0);
     const RADIUS: f32 = 78.0;
     const HUB_SIZE: f32 = 52.0;
     const SLOT_SIZE: f32 = 40.0;
 
+    let (cx, cy) = state.wheel_pos;
     let mut pins: Vec<Element<'_, Message>> = Vec::new();
 
-    // Hub button: shows the active tool; press toggles the wheel
-    let hub = round_icon_button(
-        active_tool_icon(state.active_tool),
-        Message::ToggleWheel,
-        HUB_SIZE,
-        theme::wheel_slot_style(false),
-    );
+    // Hub: shows the active tool. Press-drag moves the wheel; a plain
+    // click (release without movement) toggles it (see update.rs).
+    let hub_glyph = svg(icons::icon(active_tool_icon(state.active_tool)))
+        .width(HUB_SIZE * 0.52)
+        .height(HUB_SIZE * 0.52)
+        .style(theme::icon_style(theme::WHEEL_GLYPH));
+    let hub = mouse_area(
+        container(hub_glyph)
+            .width(HUB_SIZE)
+            .height(HUB_SIZE)
+            .align_x(alignment::Horizontal::Center)
+            .align_y(alignment::Vertical::Center)
+            .style(theme::wheel_hub_style),
+    )
+    .on_press(Message::WheelPress)
+    .on_move(|point| Message::WheelDrag(point.x, point.y))
+    .on_release(Message::WheelRelease);
+
     pins.push(
         pin(hub)
-            .x(CENTER.0 - HUB_SIZE / 2.0)
-            .y(CENTER.1 - HUB_SIZE / 2.0)
+            .x(cx - HUB_SIZE / 2.0)
+            .y(cy - HUB_SIZE / 2.0)
             .into(),
     );
 
@@ -128,8 +149,8 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
         for (index, (icon_name, message)) in slots.iter().enumerate() {
             let angle = -90.0_f32 + 45.0 * index as f32;
             let rad = angle.to_radians();
-            let cx = CENTER.0 + RADIUS * rad.cos();
-            let cy = CENTER.1 + RADIUS * rad.sin();
+            let sx = cx + RADIUS * rad.cos();
+            let sy = cy + RADIUS * rad.sin();
 
             let is_active = match message {
                 Message::Tool(tool) => *tool == state.active_tool,
@@ -145,14 +166,26 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
 
             pins.push(
                 pin(slot)
-                    .x(cx - SLOT_SIZE / 2.0)
-                    .y(cy - SLOT_SIZE / 2.0)
+                    .x(sx - SLOT_SIZE / 2.0)
+                    .y(sy - SLOT_SIZE / 2.0)
                     .into(),
             );
         }
     }
 
     stack(pins).into()
+}
+
+/// Full-window transparent layer that keeps receiving pointer events while
+/// the wheel is being dragged (so the drag continues outside the hub)
+fn wheel_drag_overlay(state: &AppState) -> Option<Element<'_, Message>> {
+    state.wheel_drag.map(|_| {
+        opaque(
+            mouse_area(space::horizontal().width(Length::Fill).height(Length::Fill))
+                .on_move(|point| Message::WheelDrag(point.x, point.y))
+                .on_release(Message::WheelRelease),
+        )
+    })
 }
 
 /// The eight wheel slots for a page: (icon, message)
@@ -222,6 +255,42 @@ fn round_icon_button(
         .style(style)
         .on_press(message)
         .into()
+}
+
+/// Shared neutral styling for small square icon buttons
+fn neutral_button_style() -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_theme, _status| button::Style {
+        background: Some(iced::Background::Color(Color::from_rgba(0.94, 0.92, 0.86, 1.0))),
+        text_color: theme::TEXT,
+        border: iced::Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 6.0.into(),
+        },
+        shadow: Default::default(),
+        snap: false,
+    }
+}
+
+/// Grid switch: grid icon, dimmed when the grid is off
+fn grid_button(grid_on: bool) -> Element<'static, Message> {
+    let glyph = svg(icons::icon("grid-3x3"))
+        .width(15.0)
+        .height(15.0)
+        .style(theme::icon_style(if grid_on { theme::TEXT } else { theme::TEXT_MUTED }))
+        .opacity(if grid_on { 1.0 } else { 0.35_f32 });
+
+    button(
+        container(glyph)
+            .width(28)
+            .height(28)
+            .align_x(alignment::Horizontal::Center)
+            .align_y(alignment::Vertical::Center),
+    )
+    .padding(0)
+    .style(neutral_button_style())
+    .on_press(Message::ToggleGrid)
+    .into()
 }
 
 /// Small square icon button for the top bar / panels
@@ -324,6 +393,11 @@ fn color_strip(state: &AppState) -> Element<'_, Message> {
 }
 
 /// Layers panel floating under the colour strip
+///
+/// Concepts-style: a "+ New Layer" action, then one row per layer with an
+/// eye toggle and a live thumbnail preview; clicking a thumbnail selects
+/// the layer (highlighted with an accent border) as the target for new
+/// content.
 fn layers_panel(state: &AppState) -> Element<'_, Message> {
     if !state.layers_panel_open {
         return space::horizontal().width(0.0).height(0.0).into();
@@ -348,9 +422,10 @@ fn layers_panel(state: &AppState) -> Element<'_, Message> {
             }
             let layer_id = *layer_id;
             let visible = layer.visible;
+            let selected = state.active_layer == Some(layer_id);
 
             let eye_icon = if visible { "eye" } else { "eye-off" };
-            let row = row![
+            let eye = mouse_area(
                 container(
                     svg(icons::icon(eye_icon))
                         .width(13.0)
@@ -360,21 +435,53 @@ fn layers_panel(state: &AppState) -> Element<'_, Message> {
                         } else {
                             theme::TEXT_MUTED
                         }))
+                        .opacity(if visible { 1.0 } else { 0.5_f32 }),
                 )
-                .width(24)
-                .align_x(alignment::Horizontal::Center),
-                text(layer.name.clone()).size(12).color(theme::TEXT).width(Length::Fill),
-                text(format!("{}", layer.object_ids.len()))
-                    .size(10)
-                    .color(theme::TEXT_MUTED),
-            ]
-            .spacing(4)
-            .align_y(alignment::Vertical::Center);
+                .width(20)
+                .height(24)
+                .align_x(alignment::Horizontal::Center)
+                .align_y(alignment::Vertical::Center),
+            )
+            .on_press(Message::ToggleLayerVisible(layer_id));
+
+            let thumb = mouse_area(
+                container(crate::thumb::LayerThumb::view(state, layer_id))
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(iced::Background::Color(Color::WHITE)),
+                        border: iced::Border {
+                            color: if selected {
+                                theme::ACCENT
+                            } else {
+                                theme::PANEL_BORDER
+                            },
+                            width: if selected { 2.0 } else { 1.0 },
+                            radius: 4.0.into(),
+                        },
+                        text_color: None,
+                        shadow: Default::default(),
+                        snap: false,
+                    }),
+            )
+            .on_press(Message::SelectLayer(layer_id));
 
             Some(
-                mouse_area(container(row).padding([2.0, 4.0]))
-                    .on_press(Message::ToggleLayerVisible(layer_id))
-                    .into(),
+                container(
+                    row![
+                        eye,
+                        thumb,
+                        column![
+                            text(layer.name.clone()).size(11).color(theme::TEXT),
+                            text(format!("{} objects", layer.object_ids.len()))
+                                .size(9)
+                                .color(theme::TEXT_MUTED),
+                        ]
+                        .spacing(1),
+                    ]
+                    .spacing(6)
+                    .align_y(alignment::Vertical::Center),
+                )
+                .padding(2.0)
+                .into(),
             )
         })
         .collect();
@@ -393,17 +500,31 @@ fn layers_panel(state: &AppState) -> Element<'_, Message> {
     .spacing(6)
     .align_y(alignment::Vertical::Center);
 
+    let new_layer = button(
+        row![
+            svg(icons::icon("plus"))
+                .width(11.0)
+                .height(11.0)
+                .style(theme::icon_style(theme::TEXT)),
+            text("New Layer").size(11).color(theme::TEXT),
+        ]
+        .spacing(4),
+    )
+    .padding([3.0, 6.0])
+    .style(neutral_button_style())
+    .on_press(Message::AddLayer);
+
     let panel = container(
         column![
             header,
-            scrollable(column(rows).spacing(2)).height(Length::Fill),
-            icon_button("list-plus", Message::AddLayer, false),
+            new_layer,
+            scrollable(column(rows).spacing(3)).height(Length::Fill),
         ]
         .spacing(6),
     )
     .padding(8)
-    .width(200)
-    .height(240)
+    .width(160)
+    .height(260)
     .style(theme::panel_style);
 
     // Pin the panel below the colour strip; only the panel's own bounds

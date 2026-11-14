@@ -2,7 +2,7 @@
 
 use creative_application::{AppConfig, Application};
 use creative_canvas::Tool;
-use creative_domain::{Color, DocumentId};
+use creative_domain::{Color, DocumentId, LayerId};
 
 use crate::theme;
 
@@ -25,12 +25,29 @@ pub struct AppState {
     pub layers_panel_open: bool,
     /// Whether the radial tool wheel is expanded
     pub wheel_open: bool,
+    /// Screen position of the tool wheel centre
+    pub wheel_pos: (f32, f32),
+    /// In-progress wheel drag (press → move → release)
+    pub wheel_drag: Option<WheelDrag>,
     /// Current tool wheel page (0 = drawing, 1 = shapes/navigation)
     pub wheel_page: usize,
+    /// Layer the user selected in the layers panel
+    pub active_layer: Option<LayerId>,
     /// Size of the canvas area in logical pixels
     pub canvas_size: (f32, f32),
     /// Last status message shown in the title bar
     pub status: String,
+}
+
+/// Drag state for moving the tool wheel around the workspace
+#[derive(Debug, Clone, Copy)]
+pub struct WheelDrag {
+    /// First movement point after the press (None until the mouse moves)
+    pub start: Option<(f32, f32)>,
+    /// Wheel position when the drag began
+    pub origin: (f32, f32),
+    /// Whether the pointer has moved far enough to count as a drag
+    pub moved: bool,
 }
 
 impl AppState {
@@ -85,7 +102,10 @@ impl AppState {
             brush_color,
             layers_panel_open: true,
             wheel_open: false,
+            wheel_pos: (64.0, 150.0),
+            wheel_drag: None,
             wheel_page: 0,
+            active_layer: None,
             canvas_size: (1280.0, 800.0),
             status: String::from("Ready"),
         }

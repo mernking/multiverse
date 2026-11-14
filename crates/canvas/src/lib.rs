@@ -122,7 +122,7 @@ impl Default for ToolState {
 }
 
 /// Object in spatial index
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[allow(dead_code)]
 struct SpatialObject {
     id: ObjectId,
@@ -185,9 +185,17 @@ impl Canvas {
     }
     
     pub fn remove_geometry(&mut self, object_id: ObjectId) -> Option<creative_geometry::Geometry> {
-        self.geometries.remove(&object_id);
+        let geometry = self.geometries.remove(&object_id)?;
+        // Drop the matching entry from the spatial index (envelope probe)
+        let rect = geometry.bounding_box();
+        let probe = SpatialObject {
+            id: object_id,
+            bbox: creative_geometry::BoundingBox::new(rect.min, rect.max),
+            geometry_id: geometry.id(),
+        };
+        self.spatial_index.remove(&probe);
         self.spatial_dirty = true;
-        None
+        Some(geometry)
     }
     
     pub fn update_geometry(&mut self, object_id: ObjectId, geometry: creative_geometry::Geometry) {

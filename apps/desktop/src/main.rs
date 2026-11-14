@@ -9,6 +9,7 @@ mod message;
 mod state;
 mod subscription;
 mod theme;
+mod thumb;
 mod update;
 mod view;
 

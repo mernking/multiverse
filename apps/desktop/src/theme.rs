@@ -90,6 +90,26 @@ pub fn wheel_slot_style(active: bool) -> impl Fn(&Theme, button::Status) -> butt
 /// Style for round accent-highlighted buttons — replaced by inline styles in
 /// view.rs; kept removed to avoid dead code.
 
+/// Style for the round dark hub of the tool wheel (draggable, so it is a
+/// container rather than a button)
+pub fn wheel_hub_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(WHEEL_BG)),
+        border: Border {
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.25),
+            width: 1.0,
+            radius: 26.0.into(),
+        },
+        text_color: Some(WHEEL_GLYPH),
+        shadow: iced::Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.18),
+            offset: iced::Vector::new(0.0, 2.0),
+            blur_radius: 6.0,
+        },
+        snap: false,
+    }
+}
+
 /// Colourize a bundled Lucide glyph (they use `currentColor`)
 pub fn icon_style(color: Color) -> impl Fn(&Theme, svg::Status) -> svg::Style {
     move |_theme, _status| svg::Style {

@@ -574,7 +574,7 @@ impl Application {
         match &action {
             EditAction::AddObject { object_id, layer_id, .. } => {
                 let _ = doc_state.layer_tree.remove_object(*layer_id, *object_id);
-                doc_state.canvas.remove_geometry(*object_id);
+                let _ = doc_state.canvas.remove_geometry(*object_id);
             }
             EditAction::EraseObjects { objects } => {
                 for (object_id, layer_id, geometry) in objects {
@@ -608,7 +608,7 @@ impl Application {
                     if let Some(layer_id) = layer_id {
                         let _ = doc_state.layer_tree.remove_object(*layer_id, *object_id);
                     }
-                    doc_state.canvas.remove_geometry(*object_id);
+                    let _ = doc_state.canvas.remove_geometry(*object_id);
                 }
             }
         }
@@ -916,7 +916,7 @@ impl Application {
                     // Delete selected objects
                     let selected = doc_state.selection.selected_ids();
                     for obj_id in selected {
-                        doc_state.canvas.remove_geometry(obj_id);
+                        let _ = doc_state.canvas.remove_geometry(obj_id);
                         // Remove from layer tree
                         for layer_id in doc_state.layer_tree.render_order() {
                             if let Some(layer) = doc_state.layer_tree.get_layer(*layer_id) {

@@ -34,13 +34,19 @@ pub enum Message {
     FitAll,
     ToggleLayersPanel,
     ToggleLayerVisible(LayerId),
+    /// Select the layer new content is added to
+    SelectLayer(LayerId),
     AddLayer,
     /// Show or hide the canvas grid
     ToggleGrid,
-    /// Open or close the radial tool wheel
-    ToggleWheel,
     /// Switch the tool wheel page (0 = drawing tools, 1 = shape/nav tools)
     WheelPage(usize),
+    /// Press on the tool wheel hub (may start a drag or toggle)
+    WheelPress,
+    /// Drag the tool wheel to a new screen position
+    WheelDrag(f32, f32),
+    /// Release the tool wheel drag (click = toggle, drag = move)
+    WheelRelease,
     /// A normalized keyboard event forwarded to the engine
     Key {
         key: creative_input::Key,

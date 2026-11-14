@@ -38,11 +38,11 @@ fn desktop_pointer_flow_commits_stroke() {
     let doc = app.create_document("test", None).unwrap();
     app.resize(doc, 1280, 800, 1.0).unwrap();
 
-    app.handle_pointer_event(doc, pointer(PointerEventType::Down, 600.0, 300.0, 1));
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Down, 600.0, 300.0, 1));
     for x in 610..=660 {
-        app.handle_pointer_event(doc, pointer(PointerEventType::Move, x as f64, 320.0, 1));
+        let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Move, x as f64, 320.0, 1));
     }
-    app.handle_pointer_event(doc, pointer(PointerEventType::Up, 670.0, 330.0, 0));
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Up, 670.0, 330.0, 0));
 
     let state = app.document(doc).unwrap();
     let canvas = &state.canvas;
@@ -69,6 +69,113 @@ fn desktop_pointer_flow_commits_stroke() {
 }
 
 #[test]
+fn stroke_undo_removes_object_and_redo_restores_it() {
+    let mut app = Application::new(AppConfig::default()).unwrap();
+    let doc = app.create_document("test", None).unwrap();
+    app.resize(doc, 1280, 800, 1.0).unwrap();
+    app.set_tool(doc, creative_canvas::Tool::Pen).unwrap();
+
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Down, 600.0, 300.0, 1));
+    for x in 610..=660 {
+        let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Move, x as f64, 320.0, 1));
+    }
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Up, 670.0, 330.0, 0));
+
+    let object_id = *app.document(doc).unwrap().canvas.geometries().keys().next().unwrap();
+    assert_eq!(app.document(doc).unwrap().canvas.geometries().len(), 1, "expected one committed stroke");
+
+    app.undo(doc).unwrap();
+    assert_eq!(app.document(doc).unwrap().canvas.geometries().len(), 0, "undo did not remove the stroke");
+    assert!(
+        app.document(doc).unwrap().canvas.get_geometry(object_id).is_none(),
+        "object still on canvas after undo"
+    );
+
+    app.redo(doc).unwrap();
+    assert_eq!(app.document(doc).unwrap().canvas.geometries().len(), 1, "redo did not restore the stroke");
+    assert!(
+        app.document(doc).unwrap().canvas.get_geometry(object_id).is_some(),
+        "object missing after redo"
+    );
+}
+
+#[test]
+fn erase_undo_restores_erased_object() {
+    let mut app = Application::new(AppConfig::default()).unwrap();
+    let doc = app.create_document("test", None).unwrap();
+    app.resize(doc, 1280, 800, 1.0).unwrap();
+    app.set_tool(doc, creative_canvas::Tool::Pen).unwrap();
+
+    // Draw a horizontal stroke
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Down, 600.0, 400.0, 1));
+    for x in 610..=700 {
+        let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Move, x as f64, 400.0, 1));
+    }
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Up, 710.0, 400.0, 0));
+    assert_eq!(app.document(doc).unwrap().canvas.geometries().len(), 1);
+    let object_id = *app.document(doc).unwrap().canvas.geometries().keys().next().unwrap();
+
+    // Erase across it
+    app.set_tool(doc, creative_canvas::Tool::Eraser).unwrap();
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Down, 605.0, 400.0, 1));
+    for x in 610..=700 {
+        let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Move, x as f64, 400.0, 1));
+    }
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Up, 705.0, 400.0, 0));
+
+    let state = app.document(doc).unwrap();
+    assert!(
+        state.canvas.geometries().is_empty(),
+        "eraser did not delete the stroke"
+    );
+    assert!(
+        state.layer_tree.get_layer(state.layer_tree.children(state.layer_tree.root_id())[0])
+            .unwrap()
+            .object_ids.is_empty(),
+        "object still referenced by the layer after erase"
+    );
+
+    // Undo restores the stroke, redo erases it again
+    app.undo(doc).unwrap();
+    assert!(
+        app.document(doc).unwrap().canvas.get_geometry(object_id).is_some(),
+        "undo did not restore the erased stroke"
+    );
+
+    app.redo(doc).unwrap();
+    assert!(
+        app.document(doc).unwrap().canvas.get_geometry(object_id).is_none(),
+        "redo did not re-erase the stroke"
+    );
+}
+
+#[test]
+fn save_document_persists_geometry_and_reloads() {
+    let mut app = Application::new(AppConfig::default()).unwrap();
+    let doc = app.create_document("persist-test", None).unwrap();
+    app.resize(doc, 1280, 800, 1.0).unwrap();
+    app.set_tool(doc, creative_canvas::Tool::Pen).unwrap();
+
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Down, 600.0, 300.0, 1));
+    for x in 610..=660 {
+        let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Move, x as f64, 320.0, 1));
+    }
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Up, 670.0, 330.0, 0));
+
+    app.save_document(doc).unwrap();
+
+    // Reopen from the default save location
+    let path = std::env::temp_dir().join("persist-test.ceng");
+    let reopened = app.open_document(&path).unwrap();
+    let state = app.document(reopened).unwrap();
+    assert_eq!(
+        state.canvas.geometries().len(),
+        1,
+        "reopened document lost its geometry"
+    );
+}
+
+#[test]
 fn pen_drag_does_not_pan_camera() {
     let mut app = Application::new(AppConfig::default()).unwrap();
     let doc = app.create_document("test", None).unwrap();
@@ -76,11 +183,11 @@ fn pen_drag_does_not_pan_camera() {
 
     let before = app.document(doc).unwrap().canvas.state().camera.center;
 
-    app.handle_pointer_event(doc, pointer(PointerEventType::Down, 500.0, 400.0, 1));
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Down, 500.0, 400.0, 1));
     for x in [510.0, 520.0, 530.0, 540.0] {
-        app.handle_pointer_event(doc, pointer(PointerEventType::Move, x, 410.0, 1));
+        let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Move, x, 410.0, 1));
     }
-    app.handle_pointer_event(doc, pointer(PointerEventType::Up, 550.0, 420.0, 0));
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Up, 550.0, 420.0, 0));
 
     let after = app.document(doc).unwrap().canvas.state().camera.center;
     assert!(
@@ -100,11 +207,11 @@ fn pan_tool_drag_pans_linearly() {
 
     let before = app.document(doc).unwrap().canvas.state().camera.center;
 
-    app.handle_pointer_event(doc, pointer(PointerEventType::Down, 600.0, 400.0, 1));
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Down, 600.0, 400.0, 1));
     for x in 610..=700 {
-        app.handle_pointer_event(doc, pointer(PointerEventType::Move, x as f64, 400.0, 1));
+        let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Move, x as f64, 400.0, 1));
     }
-    app.handle_pointer_event(doc, pointer(PointerEventType::Up, 710.0, 400.0, 0));
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Up, 710.0, 400.0, 0));
 
     let after = app.document(doc).unwrap().canvas.state().camera.center;
     // Dragged 100px right -> camera center should move 100px left (zoom 1)

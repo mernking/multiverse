@@ -106,17 +106,25 @@ impl LayerTree {
     /// Create a layer tree from an existing document's layers
     pub fn from_layers(layers: Vec<Layer>) -> Result<Self, LayerError> {
         let mut tree = Self::new();
-        
-        // Find or create root
-        let _root_id = layers
+
+        // Adopt the document's own root layer (if any) so the hierarchy
+        // stored in the document stays intact; otherwise parentless layers
+        // would dangle under a second, invisible root.
+        let doc_root_id = layers
             .iter()
             .find(|l| l.parent.is_none())
-            .map(|l| l.id)
-            .unwrap_or_else(|| tree.root_id);
+            .map(|l| l.id);
 
         // Build hierarchy
         for layer in layers {
             tree.add_existing_layer(layer)?;
+        }
+
+        if let Some(doc_root_id) = doc_root_id {
+            if doc_root_id != tree.root_id {
+                tree.layers.remove(&tree.root_id);
+                tree.root_id = doc_root_id;
+            }
         }
 
         tree.rebuild_render_order();
