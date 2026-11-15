@@ -26,3 +26,7 @@ Thumbs.db
 crates/assets/lucide-icons-1.68.0.zip
 .zed/
 Pasted image*.png
+.claude/skills/
+.agents/skills/
+agent/skills/
+skills-lock.json

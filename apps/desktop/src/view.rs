@@ -9,17 +9,19 @@ use crate::icons;
 use crate::message::Message;
 use crate::state::AppState;
 use crate::theme;
-use crate::update::SWATCHES;
 
-/// The whole workspace
+/// The whole workspace.
+///
+/// The top bar is added last so it always paints on top: floating panels
+/// can never hide it.
 pub fn view(state: &AppState) -> Element<'_, Message> {
     let mut layers = vec![
         crate::canvas_view::CanvasView::view(state),
-        top_bar(state),
         tool_wheel(state),
-        color_strip(state),
+        color_swatch(state),
         copic_palette(state),
         layers_panel(state),
+        top_bar(state),
     ];
     if let Some(overlay) = wheel_drag_overlay(state) {
         layers.push(overlay);
@@ -59,6 +61,15 @@ fn top_bar(state: &AppState) -> Element<'_, Message> {
         icon_button("maximize", Message::FitAll, false),
         icon_button("rotate-ccw", Message::ResetView, false),
         icon_button("layers", Message::ToggleLayersPanel, state.layers_panel_open),
+        // Pen/brush radius, always at hand in the top bar
+        row![
+            text(format!("{:.0}px", state.brush_size))
+                .size(10)
+                .color(theme::TEXT_MUTED),
+            slider(1.0..=64.0, state.brush_size, Message::BrushSize).width(110.0),
+        ]
+        .spacing(4)
+        .align_y(alignment::Vertical::Center),
     ]
     .spacing(4)
     .align_y(alignment::Vertical::Center);
@@ -341,120 +352,40 @@ fn icon_button(icon_name: &str, message: Message, active: bool) -> Element<'stat
     .into()
 }
 
-/// Colour strip: current colour dot, Copic quick swatches, brush size and
-/// a button that opens the full Copic palette panel
-fn color_strip(state: &AppState) -> Element<'_, Message> {
-    // Current colour dot (shows the active brush colour at a glance)
-    let current = container(space::horizontal().height(20.0))
-        .width(20.0)
-        .style(move |_theme| iced::widget::container::Style {
-            background: Some(iced::Background::Color(theme::to_iced(state.brush_color))),
-            border: iced::Border {
-                color: theme::PANEL_BORDER,
-                width: 1.0,
-                radius: 10.0.into(),
-            },
-            text_color: None,
-            shadow: Default::default(),
-            snap: false,
-        });
+/// Floating colour swatch: one round dot showing the active brush colour.
+/// Clicking it opens the floating Copic palette panel.
+fn color_swatch(state: &AppState) -> Element<'_, Message> {
+    const SWATCH_SIZE: f32 = 40.0;
 
-    let swatches = SWATCHES.iter().map(|(code, (r, g, b))| {
-        let color = crate::copic::to_color(*r, *g, *b);
-        let code = *code;
-        let selected = color == state.brush_color;
-        let dot = container(
-            text(code).size(7).color(if selected {
-                Color::WHITE
-            } else {
-                theme::TEXT_MUTED
-            }),
-        )
-        .width(24.0)
-        .height(20.0)
-        .align_x(alignment::Horizontal::Center)
-        .align_y(alignment::Vertical::Center)
-        .style(move |_theme| iced::widget::container::Style {
-            background: Some(iced::Background::Color(theme::to_iced(color))),
-            border: iced::Border {
-                color: if selected {
-                    theme::ACCENT
-                } else {
-                    theme::PANEL_BORDER
+    let dot = mouse_area(
+        container(space::horizontal().height(SWATCH_SIZE))
+            .width(SWATCH_SIZE)
+            .height(SWATCH_SIZE)
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(iced::Background::Color(theme::to_iced(state.brush_color))),
+                border: iced::Border {
+                    color: if state.palette_open {
+                        theme::ACCENT
+                    } else {
+                        Color::from_rgba(0.0, 0.0, 0.0, 0.25)
+                    },
+                    width: 2.0,
+                    radius: (SWATCH_SIZE / 2.0).into(),
                 },
-                width: if selected { 2.0 } else { 1.0 },
-                radius: 4.0.into(),
-            },
-            text_color: None,
-            shadow: Default::default(),
-            snap: false,
-        });
-
-        mouse_area(dot).on_press(Message::Color(color)).into()
-    });
-
-    // Palette button: opens the full Copic palette panel
-    let palette_btn = mouse_area(
-        container(
-            svg(icons::icon("palette"))
-                .width(15.0)
-                .height(15.0)
-                .style(theme::icon_style(if state.palette_open {
-                    Color::WHITE
-                } else {
-                    theme::TEXT
-                })),
-        )
-        .width(24.0)
-        .height(20.0)
-        .align_x(alignment::Horizontal::Center)
-        .align_y(alignment::Vertical::Center)
-        .style(move |_theme| iced::widget::container::Style {
-            background: Some(iced::Background::Color(if state.palette_open {
-                theme::ACCENT
-            } else {
-                Color::from_rgba(0.94, 0.92, 0.86, 1.0)
-            })),
-            border: iced::Border {
-                color: theme::PANEL_BORDER,
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            text_color: None,
-            shadow: Default::default(),
-            snap: false,
-        }),
+                text_color: None,
+                shadow: iced::Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.15),
+                    offset: iced::Vector::new(0.0, 1.0),
+                    blur_radius: 4.0,
+                },
+                snap: false,
+            }),
     )
     .on_press(Message::TogglePalette);
 
-    let strip = container(
-        column![
-            row![current]
-                .spacing(4)
-                .align_y(alignment::Vertical::Center),
-            row(swatches.collect::<Vec<_>>()).spacing(4),
-            row![
-                palette_btn,
-                text(format!("{:.0}px", state.brush_size))
-                    .size(10)
-                    .color(theme::TEXT_MUTED),
-                slider(1.0..=64.0, state.brush_size, Message::BrushSize).width(96.0),
-            ]
-            .spacing(6)
-            .align_y(alignment::Vertical::Center),
-        ]
-        .spacing(6),
-    )
-    .padding(8)
-    .width(Length::Shrink)
-    .height(Length::Shrink)
-    .style(theme::panel_style);
-
-    // Pin the strip below the wheel; only the strip's own bounds
-    // intercept pointer events (opaque), the rest stays canvas
-    pin(opaque(strip))
-        .x(12.0)
-        .y(256.0)
+    pin(opaque(dot))
+        .x(16.0)
+        .y(100.0)
         .into()
 }
 
@@ -539,12 +470,12 @@ fn copic_palette(state: &AppState) -> Element<'_, Message> {
     .style(theme::panel_style);
 
     pin(opaque(panel))
-        .x(184.0)
-        .y(256.0)
+        .x(70.0)
+        .y(100.0)
         .into()
 }
 
-/// Layers panel floating under the colour strip
+/// Layers panel floating under the colour swatch
 ///
 /// Concepts-style: a "+ New Layer" action, then one row per layer with an
 /// eye toggle and a live thumbnail preview; clicking a thumbnail selects
@@ -577,7 +508,7 @@ fn layers_panel(state: &AppState) -> Element<'_, Message> {
             let selected = state.active_layer == Some(layer_id);
 
             let eye_icon = if visible { "eye" } else { "eye-off" };
-            let eye = mouse_area(
+            let eye = button(
                 container(
                     svg(icons::icon(eye_icon))
                         .width(13.0)
@@ -594,47 +525,74 @@ fn layers_panel(state: &AppState) -> Element<'_, Message> {
                 .align_x(alignment::Horizontal::Center)
                 .align_y(alignment::Vertical::Center),
             )
+            .padding(0)
+            .style(move |_theme, _status| button::Style {
+                background: None,
+                text_color: theme::TEXT,
+                border: iced::Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 4.0.into(),
+                },
+                shadow: Default::default(),
+                snap: false,
+            })
             .on_press(Message::ToggleLayerVisible(layer_id));
 
-            let thumb = mouse_area(
-                container(crate::thumb::LayerThumb::view(state, layer_id))
-                    .style(move |_theme| iced::widget::container::Style {
-                        background: Some(iced::Background::Color(Color::WHITE)),
-                        border: iced::Border {
-                            color: if selected {
-                                theme::ACCENT
-                            } else {
-                                theme::PANEL_BORDER
+            // The whole row is one button: a single, stable click target
+            // for selecting the layer (no accidental toggles while
+            // scrolling the panel)
+            let row_btn = button(
+                row![
+                    eye,
+                    container(crate::thumb::LayerThumb::view(state, layer_id))
+                        .style(move |_theme| iced::widget::container::Style {
+                            background: Some(iced::Background::Color(Color::WHITE)),
+                            border: iced::Border {
+                                color: if selected {
+                                    theme::ACCENT
+                                } else {
+                                    theme::PANEL_BORDER
+                                },
+                                width: if selected { 2.0 } else { 1.0 },
+                                radius: 4.0.into(),
                             },
-                            width: if selected { 2.0 } else { 1.0 },
-                            radius: 4.0.into(),
-                        },
-                        text_color: None,
-                        shadow: Default::default(),
-                        snap: false,
-                    }),
+                            text_color: None,
+                            shadow: Default::default(),
+                            snap: false,
+                        }),
+                    column![
+                        text(layer.name.clone()).size(11).color(theme::TEXT),
+                        text(format!("{} objects", layer.object_ids.len()))
+                            .size(9)
+                            .color(theme::TEXT_MUTED),
+                    ]
+                    .spacing(1),
+                ]
+                .spacing(6)
+                .align_y(alignment::Vertical::Center),
             )
+            .padding(2.0)
+            .width(Length::Fill)
+            .style(move |_theme, status| button::Style {
+                background: Some(iced::Background::Color(match status {
+                    button::Status::Hovered | button::Status::Pressed => {
+                        Color::from_rgba(0.0, 0.0, 0.0, 0.05)
+                    }
+                    _ => Color::TRANSPARENT,
+                })),
+                text_color: theme::TEXT,
+                border: iced::Border {
+                    color: if selected { theme::ACCENT } else { Color::TRANSPARENT },
+                    width: if selected { 1.5 } else { 0.0 },
+                    radius: 4.0.into(),
+                },
+                shadow: Default::default(),
+                snap: false,
+            })
             .on_press(Message::SelectLayer(layer_id));
 
-            Some(
-                container(
-                    row![
-                        eye,
-                        thumb,
-                        column![
-                            text(layer.name.clone()).size(11).color(theme::TEXT),
-                            text(format!("{} objects", layer.object_ids.len()))
-                                .size(9)
-                                .color(theme::TEXT_MUTED),
-                        ]
-                        .spacing(1),
-                    ]
-                    .spacing(6)
-                    .align_y(alignment::Vertical::Center),
-                )
-                .padding(2.0)
-                .into(),
-            )
+            Some(row_btn.into())
         })
         .collect();
 

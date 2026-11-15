@@ -111,7 +111,12 @@ pub fn update(state: &mut AppState, message: Message) {
                     return;
                 }
                 drag.moved = true;
-                state.wheel_pos = (drag.origin.0 + dx, drag.origin.1 + dy);
+                // Keep the wheel (and its slots) clear of the top bar
+                const MIN_CX: f32 = 70.0;
+                const MIN_CY: f32 = 96.0;
+                let cx = (drag.origin.0 + dx).max(MIN_CX);
+                let cy = (drag.origin.1 + dy).max(MIN_CY);
+                state.wheel_pos = (cx, cy);
             }
         }
         Message::WheelRelease => {
@@ -282,16 +287,3 @@ fn pointer_event(msg: PointerMsg) -> PointerEvent {
         predicted_points: Vec::new(),
     }
 }
-
-/// Quick-access colours in the strip (Copic codes for fast switching)
-pub const SWATCHES: &[(&str, (u8, u8, u8))] = &[
-    ("C-9", (33, 36, 37)),
-    ("W-0", (246, 246, 242)),
-    ("R29", (183, 43, 43)),
-    ("YR09", (232, 93, 4)),
-    ("Y08", (240, 214, 57)),
-    ("YG07", (105, 158, 60)),
-    ("B16", (45, 134, 196)),
-    ("V09", (122, 74, 141)),
-    ("E29", (107, 58, 36)),
-];
