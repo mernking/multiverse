@@ -31,6 +31,8 @@ pub struct AppState {
     pub wheel_pos: (f32, f32),
     /// In-progress wheel drag (press → move → release)
     pub wheel_drag: Option<WheelDrag>,
+    /// In-progress transform-gizmo drag (move/scale/rotate)
+    pub gizmo_drag: Option<GizmoDrag>,
     /// Current tool wheel page (0 = drawing, 1 = shapes/navigation)
     pub wheel_page: usize,
     /// Layer the user selected in the layers panel
@@ -50,6 +52,32 @@ pub struct WheelDrag {
     pub origin: (f32, f32),
     /// Whether the pointer has moved far enough to count as a drag
     pub moved: bool,
+}
+
+/// What a transform-gizmo drag is doing
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GizmoMode {
+    /// Drag inside the selection: translate
+    Move,
+    /// Drag a corner handle: uniform scale about the selection centre
+    Scale,
+    /// Drag the rotation control: rotate about the selection centre
+    Rotate,
+}
+
+/// In-progress transform-gizmo drag state
+#[derive(Debug, Clone, Copy)]
+pub struct GizmoDrag {
+    /// Which gizmo part was grabbed
+    pub mode: GizmoMode,
+    /// Last pointer position in world coordinates
+    pub last: creative_domain::Point2,
+    /// Selection centre (world) at grab time: scale/rotate pivot
+    pub pivot: creative_domain::Point2,
+    /// Distance pivot → grabbed corner at press (scale reference)
+    pub start_dist: f64,
+    /// Pointer angle around the pivot at press (rotate reference)
+    pub start_angle: f64,
 }
 
 impl AppState {
@@ -107,6 +135,7 @@ impl AppState {
             wheel_open: false,
             wheel_pos: (64.0, 150.0),
             wheel_drag: None,
+            gizmo_drag: None,
             wheel_page: 0,
             active_layer: None,
             canvas_size: (1280.0, 800.0),

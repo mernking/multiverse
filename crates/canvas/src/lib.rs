@@ -218,6 +218,39 @@ impl Canvas {
     
     pub fn get_geometry(&self, object_id: ObjectId) -> Option<&creative_geometry::Geometry> { self.geometries.get(&object_id) }
     pub fn geometries(&self) -> &HashMap<ObjectId, creative_geometry::Geometry> { &self.geometries }
+
+    /// Bake a world-space transform into every selected object's geometry
+    /// (points, rects, positions). Returns the pre-transform geometries so
+    /// the caller can build an undo record.
+    pub fn transform_selected(&mut self, transform: &creative_domain::Transform2D) -> Vec<(ObjectId, creative_geometry::Geometry)> {
+        let selected = self.state.selected_objects.clone();
+        let mut before = Vec::new();
+        for id in selected {
+            let Some(geometry) = self.geometries.get(&id).cloned() else { continue };
+            let mut transformed = geometry.clone();
+            transformed.bake_transform(transform);
+            self.update_geometry(id, transformed);
+            before.push((id, geometry));
+        }
+        before
+    }
+
+    /// Union bounding box of all selected objects (world space)
+    pub fn selection_bounds(&self) -> Option<Rect> {
+        let mut bounds: Option<Rect> = None;
+        for id in &self.state.selected_objects {
+            let Some(geometry) = self.geometries.get(id) else { continue };
+            let rect = geometry.bounding_box();
+            bounds = Some(match bounds {
+                None => rect,
+                Some(existing) => Rect::new(
+                    Point2::new(existing.min.x.min(rect.min.x), existing.min.y.min(rect.min.y)),
+                    Point2::new(existing.max.x.max(rect.max.x), existing.max.y.max(rect.max.y)),
+                ),
+            });
+        }
+        bounds
+    }
     
     pub fn query_rect(&self, rect: Rect) -> Vec<ObjectId> {
         let aabb = rstar::AABB::from_corners([rect.min.x, rect.min.y], [rect.max.x, rect.max.y]);

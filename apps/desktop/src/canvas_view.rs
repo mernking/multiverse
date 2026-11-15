@@ -5,7 +5,7 @@ use iced::mouse;
 use iced::widget::canvas::{self, Canvas, Event, Frame, Geometry, Path, Stroke};
 use iced::widget::canvas::path::arc;
 use iced::widget::sensor;
-use iced::{Element, Point, Radians, Rectangle, Renderer, Size};
+use iced::{Color, Element, Point, Radians, Rectangle, Renderer, Size};
 
 use creative_canvas::{ShapeTool, ToolState, Viewport as CanvasViewport};
 use creative_domain::Point2;
@@ -13,7 +13,7 @@ use creative_geometry::{
     Geometry as EngineGeometry, PathSegment, ShapeType as GeometryShapeType, StrokeFinish,
 };
 
-use crate::message::{Message, PointerMsg};
+use crate::message::{GizmoMsg, Message, PointerMsg};
 use crate::state::AppState;
 use crate::theme;
 
@@ -60,12 +60,23 @@ impl canvas::Program<Message> for CanvasView<'_> {
 
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                // A press on the transform gizmo (move/scale/rotate) takes
+                // priority over the engine's Select tool
+                if let Some(gizmo) = self.gizmo_press(bounds, position) {
+                    return Some(gizmo.and_capture());
+                }
                 Some(publish(PointerMsg::Down(world)).and_capture())
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if self.state.gizmo_drag.is_some() {
+                    return Some(publish_message(Message::Gizmo(GizmoMsg::Drag(world))).and_capture());
+                }
                 Some(publish(PointerMsg::Move(world)))
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if self.state.gizmo_drag.is_some() {
+                    return Some(publish_message(Message::Gizmo(GizmoMsg::Release)).and_capture());
+                }
                 Some(publish(PointerMsg::Up(world)).and_capture())
             }
             _ => None,
@@ -92,9 +103,16 @@ impl canvas::Program<Message> for CanvasView<'_> {
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
         if cursor.is_over(bounds) {
+            // Gizmo parts show what they do when hovered
+            if self.state.active_tool == creative_canvas::Tool::Select {
+                if let Some(position) = cursor.position_in(bounds) {
+                    if let Some(hit) = self.gizmo_hover(bounds, position) {
+                        return hit;
+                    }
+                }
+            }
             match self.state.active_tool {
                 creative_canvas::Tool::Pan => mouse::Interaction::Grabbing,
-                creative_canvas::Tool::Select => mouse::Interaction::default(),
                 _ => mouse::Interaction::Crosshair,
             }
         } else {
@@ -105,6 +123,58 @@ impl canvas::Program<Message> for CanvasView<'_> {
 
 fn publish(msg: PointerMsg) -> canvas::Action<Message> {
     canvas::Action::publish(Message::Pointer(msg))
+}
+
+fn publish_message(msg: Message) -> canvas::Action<Message> {
+    canvas::Action::publish(msg)
+}
+
+/// Screen-space layout of the transform gizmo for the current selection
+#[derive(Debug, Clone, Copy)]
+struct GizmoScreen {
+    /// Bounding box corners in screen space: TL, TR, BR, BL
+    corners: [Point; 4],
+    /// Rotation control point (above the top edge)
+    rotation: Point,
+}
+
+impl GizmoScreen {
+    const HANDLE: f32 = 7.0;
+    const HIT_RADIUS: f32 = 12.0;
+    const ROTATION_STEM: f32 = 22.0;
+
+    /// Which gizmo part is under a screen position, if any
+    fn hit(&self, position: Point) -> Option<crate::state::GizmoMode> {
+        use crate::state::GizmoMode;
+        // Rotation control first (it sits on the stem above the box)
+        let d = (position.x - self.rotation.x, position.y - self.rotation.y);
+        if d.0.hypot(d.1) <= Self::HIT_RADIUS {
+            return Some(GizmoMode::Rotate);
+        }
+        for corner in self.corners {
+            let d = (position.x - corner.x, position.y - corner.y);
+            if d.0.hypot(d.1) <= Self::HIT_RADIUS {
+                return Some(GizmoMode::Scale);
+            }
+        }
+        let min_x = self.corners.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+        let max_x = self.corners.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+        let min_y = self.corners.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+        let max_y = self.corners.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
+        if position.x >= min_x && position.x <= max_x && position.y >= min_y && position.y <= max_y {
+            return Some(GizmoMode::Move);
+        }
+        None
+    }
+
+    /// Cursor shown when hovering a gizmo part
+    fn cursor_for(&self, position: Point) -> Option<mouse::Interaction> {
+        match self.hit(position)? {
+            crate::state::GizmoMode::Move => Some(mouse::Interaction::Move),
+            crate::state::GizmoMode::Scale => Some(mouse::Interaction::ResizingDiagonallyUp),
+            crate::state::GizmoMode::Rotate => Some(mouse::Interaction::Pointer),
+        }
+    }
 }
 
 impl CanvasView<'_> {
@@ -154,6 +224,11 @@ impl CanvasView<'_> {
         }
 
         self.draw_preview(frame, canvas, viewport);
+
+        // Transform gizmo when something is selected with the Select tool
+        if let Some(gizmo) = self.gizmo_screen(bounds) {
+            self.draw_gizmo(frame, gizmo);
+        }
     }
 
     /// Draw the grid, if enabled and dense enough to be readable
@@ -376,6 +451,81 @@ impl CanvasView<'_> {
             }
             _ => {}
         }
+    }
+
+    /// Draw the transform gizmo over the current selection
+    fn draw_gizmo(&self, frame: &mut Frame, gizmo: GizmoScreen) {
+        let accent = Stroke::default()
+            .with_width(1.5)
+            .with_color(theme::ACCENT);
+
+        // Selection boundary
+        let [tl, tr, br, bl] = gizmo.corners;
+        let boundary = Path::new(|path| {
+            path.move_to(tl);
+            path.line_to(tr);
+            path.line_to(br);
+            path.line_to(bl);
+            path.close();
+        });
+        frame.stroke(&boundary, accent);
+
+        // Rotation control: stem up from the top edge with a knob
+        let top_center = Point::new((tl.x + tr.x) * 0.5, tl.y);
+        frame.stroke(&Path::line(top_center, gizmo.rotation), accent);
+        frame.fill(&Path::circle(gizmo.rotation, 4.0), theme::ACCENT);
+
+        // Corner handles: resize/scale
+        let size = GizmoScreen::HANDLE;
+        for corner in gizmo.corners {
+            let origin = Point::new(corner.x - size, corner.y - size);
+            let handle_size = Size::new(size * 2.0, size * 2.0);
+            frame.fill_rectangle(origin, handle_size, Color::WHITE);
+            frame.stroke(&Path::rectangle(origin, handle_size), accent);
+        }
+    }
+
+    /// Gizmo layout for the current selection in screen space, when the
+    /// Select tool is active and something is selected
+    fn gizmo_screen(&self, bounds: Rectangle) -> Option<GizmoScreen> {
+        if self.state.active_tool != creative_canvas::Tool::Select {
+            return None;
+        }
+        let document = self.state.document?;
+        let canvas = &self.state.engine.document(document)?.canvas;
+        let world_bounds = canvas.selection_bounds()?;
+        let viewport = CanvasViewport {
+            width: bounds.width as u32,
+            height: bounds.height as u32,
+            scale_factor: 1.0,
+        };
+        let min = to_screen(canvas, viewport, world_bounds.min);
+        let max = to_screen(canvas, viewport, world_bounds.max);
+        let corners = [
+            Point::new(min.x, min.y),
+            Point::new(max.x, min.y),
+            Point::new(max.x, max.y),
+            Point::new(min.x, max.y),
+        ];
+        let top_center = Point::new((min.x + max.x) * 0.5, min.y);
+        let rotation = Point::new(top_center.x, min.y - GizmoScreen::ROTATION_STEM);
+        Some(GizmoScreen { corners, rotation })
+    }
+
+    /// Turn a press on the gizmo into a Gizmo message
+    fn gizmo_press(&self, bounds: Rectangle, position: Point) -> Option<canvas::Action<Message>> {
+        let gizmo = self.gizmo_screen(bounds)?;
+        let mode = gizmo.hit(position)?;
+        Some(publish_message(Message::Gizmo(GizmoMsg::Press {
+            mode,
+            position: Point2::new(position.x as f64, position.y as f64),
+        })))
+    }
+
+    /// Cursor shown when hovering a gizmo part
+    fn gizmo_hover(&self, bounds: Rectangle, position: Point) -> Option<mouse::Interaction> {
+        let gizmo = self.gizmo_screen(bounds)?;
+        gizmo.cursor_for(position)
     }
 }
 

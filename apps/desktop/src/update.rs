@@ -6,8 +6,8 @@ use creative_input::{
     KeyState,
 };
 
-use crate::message::{Message, PointerMsg};
-use crate::state::AppState;
+use crate::message::{GizmoMsg, Message, PointerMsg};
+use crate::state::{AppState, GizmoDrag, GizmoMode};
 
 /// Update the application state in response to a message
 pub fn update(state: &mut AppState, message: Message) {
@@ -31,6 +31,7 @@ pub fn update(state: &mut AppState, message: Message) {
             state.canvas_size = (width, height);
             let _ = state.engine.resize(document, width as u32, height as u32, 1.0);
         }
+        Message::Gizmo(gizmo) => handle_gizmo(state, document, gizmo),
         Message::Tool(tool) => {
             state.active_tool = tool;
             // Concepts closes the wheel after picking a tool
@@ -206,6 +207,80 @@ pub fn update(state: &mut AppState, message: Message) {
             if let Err(e) = state.engine.handle_key_event(document, raw) {
                 state.status = format!("Key: {e}");
             }
+        }
+    }
+}
+
+/// Handle a transform-gizmo gesture (press → drag → release)
+fn handle_gizmo(state: &mut AppState, document: creative_domain::DocumentId, gizmo: GizmoMsg) {
+    match gizmo {
+        GizmoMsg::Press { mode, position } => {
+            let Some(doc_state) = state.engine.document(document) else {
+                return;
+            };
+            let Some(bounds) = doc_state.canvas.selection_bounds() else {
+                return;
+            };
+            let vp = viewport(state);
+            let world = doc_state.canvas.screen_to_world(position, vp);
+            let pivot = bounds.center();
+            let angle = (world.y - pivot.y).atan2(world.x - pivot.x);
+            let drag = GizmoDrag {
+                mode,
+                last: world,
+                pivot,
+                // Scale reference: distance to the grabbed corner at press
+                start_dist: world.distance_to(pivot).max(1.0e-3),
+                start_angle: angle,
+            };
+            state.gizmo_drag = Some(drag);
+            let _ = state.engine.begin_selection_transform(document);
+        }
+        GizmoMsg::Drag(position) => {
+            let Some(mut drag) = state.gizmo_drag else {
+                return;
+            };
+            let vp = viewport(state);
+            let Some(doc_state) = state.engine.document(document) else {
+                return;
+            };
+            let world = doc_state.canvas.screen_to_world(position, vp);
+            use creative_domain::Transform2D;
+            match drag.mode {
+                GizmoMode::Move => {
+                    // Drag inside the boundary: translate by the world delta
+                    let delta = Transform2D::translate(world.x - drag.last.x, world.y - drag.last.y);
+                    let _ = state.engine.apply_selection_transform(document, delta);
+                    drag.last = world;
+                }
+                GizmoMode::Scale => {
+                    // Corner handles: uniform scale about the selection centre
+                    let dist = world.distance_to(drag.pivot);
+                    let factor = (dist / drag.start_dist).clamp(0.05, 100.0);
+                    let pivot = drag.pivot;
+                    let t = Transform2D::translate(pivot.x, pivot.y)
+                        * Transform2D::uniform_scale(factor)
+                        * Transform2D::translate(-pivot.x, -pivot.y);
+                    let _ = state.engine.apply_selection_transform(document, t);
+                    // Re-anchor so the next drag step scales from here
+                    drag.start_dist = dist.max(1.0e-3);
+                }
+                GizmoMode::Rotate => {
+                    // Rotation control: rotate about the selection centre
+                    let angle = (world.y - drag.pivot.y).atan2(world.x - drag.pivot.x) - drag.start_angle;
+                    let pivot = drag.pivot;
+                    let t = Transform2D::translate(pivot.x, pivot.y)
+                        * Transform2D::rotate(angle)
+                        * Transform2D::translate(-pivot.x, -pivot.y);
+                    let _ = state.engine.apply_selection_transform(document, t);
+                    drag.start_angle = (world.y - drag.pivot.y).atan2(world.x - drag.pivot.x);
+                }
+            }
+            state.gizmo_drag = Some(drag);
+        }
+        GizmoMsg::Release => {
+            state.gizmo_drag = None;
+            let _ = state.engine.end_selection_transform(document);
         }
     }
 }

@@ -351,6 +351,17 @@ impl Transform2D {
         Self { m: [cos, -sin, 0.0, sin, cos, 0.0] }
     }
 
+    /// True when the transform has no rotation/skew component (only
+    /// translation and axis-aligned scaling)
+    pub fn is_axis_aligned(&self) -> bool {
+        self.m[1].abs() < f64::EPSILON && self.m[3].abs() < f64::EPSILON
+    }
+
+    /// Mean of the absolute scale factors along the two axes
+    pub fn average_scale(&self) -> f64 {
+        (self.m[0].abs() + self.m[4].abs()) * 0.5
+    }
+
     pub fn transform_point(&self, p: Point2) -> Point2 {
         Point2::new(
             self.m[0] * p.x + self.m[1] * p.y + self.m[2],

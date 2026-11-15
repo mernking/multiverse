@@ -198,6 +198,121 @@ impl Geometry {
             Geometry::Group(g) => g.transform = transform,
         }
     }
+
+    /// Bake a world-space transform into the geometry's data (path points,
+    /// shape rects, text positions, image rects), leaving the `transform`
+    /// field identity so bounding boxes and hit testing stay accurate.
+    pub fn bake_transform(&mut self, t: &creative_domain::Transform2D) {
+        match self {
+            Geometry::Path(g) => {
+                g.segments = std::mem::take(&mut g.segments)
+                    .into_iter()
+                    .map(|segment| match segment {
+                        PathSegment::MoveTo(p) => PathSegment::MoveTo(t.transform_point(p)),
+                        PathSegment::LineTo(p) => PathSegment::LineTo(t.transform_point(p)),
+                        PathSegment::CubicTo(c1, c2, p) => PathSegment::CubicTo(
+                            t.transform_point(c1),
+                            t.transform_point(c2),
+                            t.transform_point(p),
+                        ),
+                        other => other,
+                    })
+                    .collect();
+            }
+            Geometry::Shape(g) => {
+                if t.is_axis_aligned() {
+                    // Translate/scale (also supports flips via normalization)
+                    let a = t.transform_point(g.rect.min);
+                    let b = t.transform_point(g.rect.max);
+                    g.rect = creative_domain::Rect::new(
+                        creative_domain::Point2::new(a.x.min(b.x), a.y.min(b.y)),
+                        creative_domain::Point2::new(a.x.max(b.x), a.y.max(b.y)),
+                    );
+                } else {
+                    // Rotations don't fit an axis-aligned rect: convert the
+                    // shape outline into a path carrying the same style
+                    let points = outline_points(g.shape_type, g.rect);
+                    let mut path = PathGeometry::new();
+                    path.stroke = g.stroke.take();
+                    path.fill = g.fill.take();
+                    let mut mapped = points.into_iter().map(|p| t.transform_point(p));
+                    if let Some(first) = mapped.next() {
+                        path.segments.push(PathSegment::MoveTo(first));
+                    }
+                    path.segments
+                        .extend(mapped.map(PathSegment::LineTo));
+                    path.segments.push(PathSegment::ClosePath);
+                    *self = Geometry::Path(path);
+                }
+            }
+            Geometry::Text(g) => {
+                g.position = t.transform_point(g.position);
+                let scale = t.average_scale();
+                g.font_size *= scale as f32;
+            }
+            Geometry::Image(g) => {
+                let a = t.transform_point(g.rect.min);
+                let b = t.transform_point(g.rect.max);
+                g.rect = creative_domain::Rect::new(
+                    creative_domain::Point2::new(a.x.min(b.x), a.y.min(b.y)),
+                    creative_domain::Point2::new(a.x.max(b.x), a.y.max(b.y)),
+                );
+            }
+            Geometry::Group(_) => {
+                // Groups reference children by id; nothing to bake here
+            }
+        }
+    }
+}
+
+/// Outline corner points of a shape (used when baking non-axis-aligned
+/// transforms, which convert shapes into paths)
+fn outline_points(shape_type: ShapeType, rect: creative_domain::Rect) -> Vec<creative_domain::Point2> {
+    use std::f64::consts::TAU;
+    let min = rect.min;
+    let max = rect.max;
+    match shape_type {
+        ShapeType::Rectangle => vec![
+            min,
+            creative_domain::Point2::new(max.x, min.y),
+            max,
+            creative_domain::Point2::new(min.x, max.y),
+        ],
+        ShapeType::Ellipse => {
+            let cx = (min.x + max.x) * 0.5;
+            let cy = (min.y + max.y) * 0.5;
+            let rx = (max.x - min.x) * 0.5;
+            let ry = (max.y - min.y) * 0.5;
+            (0..24)
+                .map(|i| {
+                    let angle = TAU * i as f64 / 24.0;
+                    creative_domain::Point2::new(
+                        cx + rx * angle.cos(),
+                        cy + ry * angle.sin(),
+                    )
+                })
+                .collect()
+        }
+        ShapeType::Line => vec![min, max],
+        ShapeType::Polygon { sides } | ShapeType::Star { points: sides, .. } => {
+            let cx = (min.x + max.x) * 0.5;
+            let cy = (min.y + max.y) * 0.5;
+            let radius = ((max.x - min.x).abs().min((max.y - min.y).abs())) * 0.5;
+            let sides = sides.max(3);
+            (0..sides as usize)
+                .map(|i| {
+                    let angle = -std::f64::consts::FRAC_PI_2 + TAU * i as f64 / sides as f64;
+                    creative_domain::Point2::new(cx + radius * angle.cos(), cy + radius * angle.sin())
+                })
+                .collect()
+        }
+        ShapeType::RoundedRectangle { .. } => vec![
+            min,
+            creative_domain::Point2::new(max.x, min.y),
+            max,
+            creative_domain::Point2::new(min.x, max.y),
+        ],
+    }
 }
 
 /// Path geometry (vector paths)

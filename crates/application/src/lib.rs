@@ -101,6 +101,8 @@ pub struct DocumentState {
     pub last_autosave: std::time::Instant,
     /// Explicitly selected layer (falls back to the first layer)
     pub active_layer: Option<LayerId>,
+    /// Geometry captured when a transform gesture started (gizmo)
+    pending_transform: Option<Vec<(ObjectId, Geometry)>>,
     /// Reversible edits (newest last); popped on undo
     undo_stack: Vec<EditAction>,
     /// Undone edits waiting to be redone (newest last)
@@ -123,6 +125,11 @@ enum EditAction {
     /// Objects were erased (undo = restore, redo = delete again)
     EraseObjects {
         objects: Vec<(ObjectId, Option<LayerId>, Geometry)>,
+    },
+    /// Objects were transformed (undo/redo swap before/after geometries)
+    TransformObjects {
+        before: Vec<(ObjectId, Geometry)>,
+        after: Vec<(ObjectId, Geometry)>,
     },
 }
 
@@ -339,6 +346,7 @@ impl Application {
             modified: false,
             last_autosave: std::time::Instant::now(),
             active_layer: None,
+            pending_transform: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         };
@@ -394,6 +402,7 @@ impl Application {
             modified: false,
             last_autosave: std::time::Instant::now(),
             active_layer: None,
+            pending_transform: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         };
@@ -586,6 +595,11 @@ impl Application {
                     }
                 }
             }
+            EditAction::TransformObjects { before, .. } => {
+                for (object_id, geometry) in before {
+                    doc_state.canvas.update_geometry(*object_id, geometry.clone());
+                }
+            }
         }
 
         doc_state.redo_stack.push(action);
@@ -611,6 +625,11 @@ impl Application {
                         let _ = doc_state.layer_tree.remove_object(*layer_id, *object_id);
                     }
                     let _ = doc_state.canvas.remove_geometry(*object_id);
+                }
+            }
+            EditAction::TransformObjects { after, .. } => {
+                for (object_id, geometry) in after {
+                    doc_state.canvas.update_geometry(*object_id, geometry.clone());
                 }
             }
         }
@@ -995,6 +1014,70 @@ impl Application {
                 _ => {}
         }
         Ok((events, save))
+    }
+
+    /// Start a transform gesture on the current selection: capture the
+    /// selected geometries so ending the gesture can record an undo
+    pub fn begin_selection_transform(&mut self, document_id: DocumentId) -> Result<(), AppError> {
+        let doc_state = self.documents.get_mut(&document_id)
+            .ok_or(AppError::DocumentNotFound(document_id))?;
+
+        let before = doc_state
+            .canvas
+            .selected_objects()
+            .iter()
+            .filter_map(|id| {
+                doc_state.canvas.get_geometry(*id).map(|g| (*id, g.clone()))
+            })
+            .collect();
+        doc_state.pending_transform = Some(before);
+        Ok(())
+    }
+
+    /// Apply a world-space transform to the current selection (bakes into
+    /// the geometry data; call within a begin/end pair for undo support)
+    pub fn apply_selection_transform(&mut self, document_id: DocumentId, transform: Transform2D) -> Result<(), AppError> {
+        let doc_state = self.documents.get_mut(&document_id)
+            .ok_or(AppError::DocumentNotFound(document_id))?;
+
+        doc_state.canvas.transform_selected(&transform);
+        doc_state.modified = true;
+        Ok(())
+    }
+
+    /// Finish a transform gesture: record an undo action when the
+    /// geometries actually changed
+    pub fn end_selection_transform(&mut self, document_id: DocumentId) -> Result<(), AppError> {
+        let doc_state = self.documents.get_mut(&document_id)
+            .ok_or(AppError::DocumentNotFound(document_id))?;
+
+        let Some(before) = doc_state.pending_transform.take() else {
+            return Ok(());
+        };
+        let after: Vec<(ObjectId, Geometry)> = before
+            .iter()
+            .filter_map(|(id, _)| {
+                doc_state.canvas.get_geometry(*id).map(|g| (*id, g.clone()))
+            })
+            .collect();
+        let changed = before.len() != after.len()
+            || before.iter().zip(after.iter()).any(|((_, b), (_, a))| {
+                b.bounding_box() != a.bounding_box()
+            });
+        if changed {
+            Self::record_edit(
+                doc_state,
+                EditAction::TransformObjects { before, after },
+            );
+        }
+        Ok(())
+    }
+
+    /// Union bounding box of the current selection (world space)
+    pub fn selection_bounds(&self, document_id: DocumentId) -> Result<Option<Rect>, AppError> {
+        let doc_state = self.documents.get(&document_id)
+            .ok_or(AppError::DocumentNotFound(document_id))?;
+        Ok(doc_state.canvas.selection_bounds())
     }
 
     /// Translate a key event into input for the text tool's draft

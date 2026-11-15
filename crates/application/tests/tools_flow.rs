@@ -130,6 +130,53 @@ fn text_tool_types_and_commits_text_object() {
 }
 
 #[test]
+fn selection_transform_moves_and_undo_restores() {
+    let mut app = Application::new(AppConfig::default()).unwrap();
+    let doc = app.create_document("test", None).unwrap();
+    app.resize(doc, 1280, 800, 1.0).unwrap();
+    app.set_tool(doc, Tool::Pen).unwrap();
+
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Down, 600.0, 300.0, 1));
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Move, 640.0, 300.0, 1));
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Up, 640.0, 300.0, 0));
+
+    // Select the stroke
+    app.set_tool(doc, Tool::Select).unwrap();
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Down, 620.0, 300.0, 1));
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Up, 620.0, 300.0, 0));
+
+    let state = app.document(doc).unwrap();
+    assert!(!state.canvas.selected_objects().is_empty(), "stroke must be selected");
+    let before_bbox = state.canvas.selection_bounds().unwrap();
+
+    // Gizmo gesture: move by (+30, +10) in world space
+    app.begin_selection_transform(doc).unwrap();
+    app.apply_selection_transform(
+        doc,
+        creative_domain::Transform2D::translate(30.0, 10.0),
+    ).unwrap();
+    app.end_selection_transform(doc).unwrap();
+
+    let state = app.document(doc).unwrap();
+    let after_bbox = state.canvas.selection_bounds().unwrap();
+    assert!(
+        (after_bbox.min.x - before_bbox.min.x - 30.0).abs() < 1e-3
+            && (after_bbox.min.y - before_bbox.min.y - 10.0).abs() < 1e-3,
+        "selection must move by the drag delta"
+    );
+
+    // Undo restores the original position
+    app.undo(doc).unwrap();
+    let state = app.document(doc).unwrap();
+    let restored_bbox = state.canvas.selection_bounds().unwrap();
+    assert!(
+        (restored_bbox.min.x - before_bbox.min.x).abs() < 1e-3
+            && (restored_bbox.min.y - before_bbox.min.y).abs() < 1e-3,
+        "undo must restore the pre-transform geometry"
+    );
+}
+
+#[test]
 fn eyedropper_picks_stroke_color_of_object() {
     let mut app = Application::new(AppConfig::default()).unwrap();
     let doc = app.create_document("test", None).unwrap();

@@ -11,10 +11,23 @@ pub enum PointerMsg {
     Up(Point2),
 }
 
+/// Transform gizmo interaction on the canvas
+#[derive(Debug, Clone, Copy)]
+pub enum GizmoMsg {
+    /// Press on a gizmo part at a screen position
+    Press { mode: crate::state::GizmoMode, position: Point2 },
+    /// Drag the grabbed gizmo part to a screen position
+    Drag(Point2),
+    /// Release the gizmo drag (commits, records undo)
+    Release,
+}
+
 /// Application message
 #[derive(Debug, Clone, Copy)]
 pub enum Message {
     Pointer(PointerMsg),
+    /// Transform gizmo gesture
+    Gizmo(GizmoMsg),
     ViewportResized {
         width: f32,
         height: f32,
