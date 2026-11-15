@@ -18,7 +18,7 @@ use creative_domain::DocumentSettings;
 use creative_storage::SelectionState as StorageSelectionState;
 use creative_history::{History, HistoryError};
 use creative_commands::{CommandResult, CommandError, BoxedCommand};
-use creative_geometry::{Geometry, PathGeometry, PathSegment, ShapeGeometry, ShapeType, BoundingBox, StrokeStyle, smooth_segments};
+use creative_geometry::{Geometry, PathGeometry, PathSegment, ShapeGeometry, ShapeType, TextGeometry, BoundingBox, StrokeStyle, smooth_segments};
 use creative_storage::{DocumentStorage, Document as StorageDocument, DocumentObject as StorageObject, StorageError};
 
 use serde::{Deserialize, Serialize};
@@ -173,6 +173,8 @@ pub enum AppEvent {
 
     /// Tool events
     ToolChanged(DocumentId, Tool),
+    /// The active brush colour changed (eyedropper pick)
+    BrushColorChanged(DocumentId, Color),
 
     /// Autosave
     AutosaveTriggered,
@@ -811,7 +813,24 @@ impl Application {
                         }
 
                         creative_canvas::ToolAction::CreateShape { shape_type, rect } => {
-                            let geometry = Self::create_shape_geometry(shape_type, rect);
+                            let mut geometry = Self::create_shape_geometry(shape_type, rect);
+
+                            // Shapes respond to the active brush: same colour
+                            // and width as the pen/pencil/brush would use
+                            let (width, color) = doc_state.active_brush
+                                .and_then(|id| doc_state.brush_engine.get_preset(id))
+                                .map(|preset| (preset.base_size, preset.color))
+                                .unwrap_or((2.0, Color::BLACK));
+                            let style = StrokeStyle {
+                                width,
+                                color,
+                                ..StrokeStyle::default()
+                            };
+                            match &mut geometry {
+                                Geometry::Shape(shape) => shape.stroke = Some(style),
+                                Geometry::Path(path) => path.stroke = Some(style),
+                                _ => {}
+                            }
 
                             let (layer_id, layer_events) = Self::get_active_layer(doc_state)?;
                             events.extend(layer_events);
@@ -831,6 +850,19 @@ impl Application {
 
                         creative_canvas::ToolAction::CreateMeasurement { start: _, end: _ } => {
                             // Measurement creation is handled by the precision subsystem
+                        }
+
+                        creative_canvas::ToolAction::PickColor(color) => {
+                            // Eyedropper: apply the sampled colour to the
+                            // active brush so the next strokes use it
+                            if let Some(color) = color {
+                                if let Some(brush_id) = doc_state.active_brush {
+                                    if let Some(preset) = doc_state.brush_engine.get_preset_mut(brush_id) {
+                                        preset.color = color;
+                                    }
+                                }
+                                events.push(AppEvent::BrushColorChanged(document_id, color));
+                            }
                         }
                     }
                 }
@@ -888,9 +920,28 @@ impl Application {
         let mut events = Vec::new();
         let mut save = false;
 
+        if event.state != creative_input::KeyState::Pressed {
+            return Ok((events, save));
+        }
+
+        // Text tool: while a draft is being typed, keys feed the draft
+        // instead of triggering shortcuts
+        let editing_text = matches!(
+            doc_state.canvas.state().tool_state,
+            creative_canvas::ToolState::CreatingText { .. }
+        );
+        if editing_text {
+            if let Some(input) = Self::translate_text_key(&event) {
+                if let Some(commit) = doc_state.canvas.text_input(input) {
+                    events.extend(Self::commit_text(doc_state, commit)?);
+                    events.push(AppEvent::DocumentModified(document_id));
+                }
+            }
+            return Ok((events, save));
+        }
+
         // Handle keyboard shortcuts
-        if event.state == creative_input::KeyState::Pressed {
-            match event.key {
+        match event.key {
                 creative_input::Key::Character('z') if event.modifiers.ctrl && !event.modifiers.shift => {
                     Self::undo_edit(doc_state)?;
                     events.push(AppEvent::DocumentModified(document_id));
@@ -942,9 +993,58 @@ impl Application {
                     events.push(AppEvent::DocumentModified(document_id));
                 }
                 _ => {}
-            }
         }
         Ok((events, save))
+    }
+
+    /// Translate a key event into input for the text tool's draft
+    fn translate_text_key(event: &creative_input::KeyEvent) -> Option<creative_canvas::TextInput> {
+        match event.key {
+            creative_input::Key::Enter => Some(creative_canvas::TextInput::Enter),
+            creative_input::Key::Backspace => Some(creative_canvas::TextInput::Backspace),
+            creative_input::Key::Escape => Some(creative_canvas::TextInput::Escape),
+            creative_input::Key::Space => Some(creative_canvas::TextInput::Char(' ')),
+            creative_input::Key::Character(c) if !event.modifiers.ctrl => {
+                Some(creative_canvas::TextInput::Char(c))
+            }
+            _ => None,
+        }
+    }
+
+    /// Create a text object from a committed text draft
+    fn commit_text(
+        doc_state: &mut DocumentState,
+        commit: creative_canvas::TextCommit,
+    ) -> Result<Vec<AppEvent>, AppError> {
+        let document_id = doc_state.document.meta.id;
+        let mut events = Vec::new();
+
+        // Text takes the active brush colour; its size scales with the
+        // brush width (clamped so tiny brushes still give readable text)
+        let (width, color) = doc_state.active_brush
+            .and_then(|id| doc_state.brush_engine.get_preset(id))
+            .map(|preset| (preset.base_size, preset.color))
+            .unwrap_or((2.0, Color::BLACK));
+
+        let mut text = TextGeometry::new(commit.content, commit.position);
+        text.fill = Some(color);
+        text.font_size = (width * 3.0).max(16.0);
+
+        let (layer_id, layer_events) = Self::get_active_layer(doc_state)?;
+        events.extend(layer_events);
+
+        let object_id = ObjectId::new();
+        let geometry = Geometry::Text(text);
+        doc_state.canvas.add_geometry(object_id, geometry.clone());
+        doc_state.layer_tree.add_object(layer_id, object_id)?;
+        Self::record_edit(
+            doc_state,
+            EditAction::AddObject { object_id, layer_id, geometry },
+        );
+        doc_state.modified = true;
+
+        events.push(AppEvent::ObjectCreated(document_id, object_id));
+        Ok(events)
     }
 
     /// Handle text input

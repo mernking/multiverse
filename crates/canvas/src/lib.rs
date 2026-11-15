@@ -3,7 +3,7 @@
 //! This crate provides the infinite canvas system with world coordinates,
 //! camera transforms, viewport management, and spatial indexing.
 
-use creative_domain::{DocumentId, ObjectId, Point2, Rect, Camera, Vector2};
+use creative_domain::{Color, DocumentId, ObjectId, Point2, Rect, Camera, Vector2};
 use rstar::RTree;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -113,6 +113,10 @@ pub enum ToolState {
     Zooming { center: Point2, start_zoom: f64 },
     Rotating { center: Point2, start_angle: f64 },
     CreatingShape { start: Point2, current: Point2, shape_type: ShapeTool },
+    /// Text tool: a draft being typed at `position` (committed with Enter)
+    CreatingText { position: Point2, buffer: String },
+    /// Eyedropper: the colour sampled at press time (None = no object there)
+    Sampling { color: Option<Color> },
     EditingText { object_id: ObjectId, cursor_position: usize },
     Measuring { start: Point2, current: Point2 },
 }
@@ -334,8 +338,8 @@ impl Canvas {
             Tool::Pen | Tool::Pencil | Tool::Brush => { self.state.tool_state = ToolState::Drawing { start: world_point, current: world_point, points: vec![world_point] }; }
             Tool::Shape(shape_type) => { self.state.tool_state = ToolState::CreatingShape { start: world_point, current: world_point, shape_type }; }
             Tool::Eraser => { self.state.tool_state = ToolState::Drawing { start: world_point, current: world_point, points: vec![world_point] }; }
-            Tool::Text => {}
-            Tool::Eyedropper => {}
+            Tool::Text => { self.state.tool_state = ToolState::CreatingText { position: world_point, buffer: String::new() }; }
+            Tool::Eyedropper => { let color = self.pick_color_at(screen_point, viewport); self.state.tool_state = ToolState::Sampling { color }; }
             Tool::Measure => { self.state.tool_state = ToolState::Measuring { start: world_point, current: world_point }; }
         }
     }
@@ -368,6 +372,11 @@ impl Canvas {
     
     pub fn tool_mouse_up(&mut self, screen_point: Point2, viewport: Viewport) -> Option<ToolAction> {
         let _world_point = self.screen_to_world(screen_point, viewport);
+        // A text draft must survive the mouse release that started it; it
+        // is finished by keyboard input (Enter commits, Escape cancels)
+        if matches!(self.state.tool_state, ToolState::CreatingText { .. }) {
+            return None;
+        }
         let action = match std::mem::take(&mut self.state.tool_state) {
             ToolState::Selecting { start, current } => { self.state.is_panning = false; self.state.pan_start = None; if start.distance_to(current) < 10.0 { ToolAction::SelectSingle } else { ToolAction::SelectRect(Rect::new(start, current)) } }
             ToolState::Panning { .. } => { self.state.is_panning = false; self.state.pan_start = None; ToolAction::Pan }
@@ -375,11 +384,50 @@ impl Canvas {
             ToolState::Rotating { .. } => { self.state.is_rotating = false; self.state.rotation_start = None; ToolAction::Rotate }
             ToolState::Drawing { start: _, current: _, points } => { if points.len() > 1 { ToolAction::DrawStroke { points } } else { ToolAction::None } }
             ToolState::CreatingShape { start, current, shape_type } => { ToolAction::CreateShape { shape_type, rect: Rect::new(start, current) } }
+            ToolState::Sampling { color } => ToolAction::PickColor(color),
             ToolState::Measuring { start, current } => { ToolAction::CreateMeasurement { start, end: current } }
             _ => ToolAction::None,
         };
         self.state.tool_state = ToolState::Idle;
         Some(action)
+    }
+
+    /// Sample the stroke/fill colour of the object under a screen point
+    /// (eyedropper). Returns `None` when nothing is hit.
+    pub fn pick_color_at(&self, screen_point: Point2, viewport: Viewport) -> Option<Color> {
+        let id = self.hit_test(screen_point, viewport)?;
+        let geometry = self.geometries.get(&id)?;
+        match geometry {
+            creative_geometry::Geometry::Path(path) => {
+                path.stroke.as_ref().map(|s| s.color).or(path.fill)
+            }
+            creative_geometry::Geometry::Shape(shape) => {
+                shape.stroke.as_ref().map(|s| s.color).or(shape.fill)
+            }
+            creative_geometry::Geometry::Text(text) => text.fill,
+            _ => None,
+        }
+    }
+
+    /// Feed a translated key into the active text draft.
+    ///
+    /// Returns `Some(TextCommit)` when Enter commits non-empty text;
+    /// `None` otherwise (edit, cancel, or no draft in progress).
+    pub fn text_input(&mut self, input: TextInput) -> Option<TextCommit> {
+        let ToolState::CreatingText { position, buffer } = &mut self.state.tool_state else {
+            return None;
+        };
+        match input {
+            TextInput::Char(c) => { buffer.push(c); None }
+            TextInput::Backspace => { buffer.pop(); None }
+            TextInput::Escape => { self.state.tool_state = ToolState::Idle; None }
+            TextInput::Enter => {
+                let content = buffer.clone();
+                let position = *position;
+                self.state.tool_state = ToolState::Idle;
+                if content.trim().is_empty() { None } else { Some(TextCommit { position, content }) }
+            }
+        }
     }
     
     pub fn hovered_object(&self) -> Option<ObjectId> { self.state.hovered_object }
@@ -395,7 +443,27 @@ impl Canvas {
 
 /// Actions that can result from tool input
 #[derive(Debug, Clone)]
-pub enum ToolAction { None, SelectSingle, SelectRect(Rect), Pan, Zoom, Rotate, DrawStroke { points: Vec<Point2> }, CreateShape { shape_type: ShapeTool, rect: Rect }, CreateMeasurement { start: Point2, end: Point2 } }
+pub enum ToolAction { None, SelectSingle, SelectRect(Rect), Pan, Zoom, Rotate, DrawStroke { points: Vec<Point2> }, CreateShape { shape_type: ShapeTool, rect: Rect }, CreateMeasurement { start: Point2, end: Point2 }, PickColor(Option<Color>) }
+
+/// A key translated into input for the text tool's active draft
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextInput {
+    /// A printable character
+    Char(char),
+    /// Remove the last character
+    Backspace,
+    /// Commit the draft
+    Enter,
+    /// Cancel the draft
+    Escape,
+}
+
+/// A finished text draft: where it was placed and what was typed
+#[derive(Debug, Clone)]
+pub struct TextCommit {
+    pub position: Point2,
+    pub content: String,
+}
 
 /// Viewport information
 #[derive(Debug, Clone, Copy)]

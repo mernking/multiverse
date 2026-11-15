@@ -262,6 +262,22 @@ impl CanvasView<'_> {
                     frame.stroke(&iced_path, stroke_of(style));
                 }
             }
+            EngineGeometry::Text(text) => {
+                let origin = to_screen(canvas, viewport, text.position);
+                let mut color = text
+                    .fill
+                    .map(theme::to_iced)
+                    .unwrap_or(iced::Color::BLACK);
+                color.a *= layer_opacity;
+                frame.fill_text(canvas::Text {
+                    content: text.content.clone(),
+                    position: origin,
+                    // Text scales with the camera like everything else
+                    size: iced::Pixels(text.font_size * zoom),
+                    color,
+                    ..canvas::Text::default()
+                });
+            }
             _ => {}
         }
 
@@ -335,6 +351,23 @@ impl CanvasView<'_> {
                 let origin = Point::new(p1.x.min(p2.x), p1.y.min(p2.y));
                 let size = iced::Size::new((p2.x - p1.x).abs(), (p2.y - p1.y).abs());
                 frame.stroke(&Path::rectangle(origin, size), accent);
+            }
+            ToolState::CreatingText { position, buffer } => {
+                // Mirror commit_text's size mapping so the preview matches
+                // the committed text object
+                let size = (self.state.brush_size * 3.0).max(16.0);
+                let shown = if buffer.is_empty() {
+                    String::from("|")
+                } else {
+                    format!("{buffer}|")
+                };
+                frame.fill_text(canvas::Text {
+                    content: shown,
+                    position: to_screen(canvas, viewport, *position),
+                    size: iced::Pixels(size * zoom),
+                    color: theme::to_iced(self.state.brush_color),
+                    ..canvas::Text::default()
+                });
             }
             ToolState::Measuring { start, current } => {
                 let a = to_screen(canvas, viewport, *start);

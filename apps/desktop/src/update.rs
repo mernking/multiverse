@@ -23,6 +23,9 @@ pub fn update(state: &mut AppState, message: Message) {
             if let Err(e) = state.engine.handle_pointer_event(document, event) {
                 state.status = format!("Error: {e}");
             }
+            // The eyedropper can change the active brush colour; keep the
+            // UI mirror in sync with the engine
+            sync_brush(state, document);
         }
         Message::ViewportResized { width, height } => {
             state.canvas_size = (width, height);
@@ -205,6 +208,22 @@ pub fn update(state: &mut AppState, message: Message) {
             }
         }
     }
+}
+
+/// Mirror the engine's active brush colour/size into the UI state (the
+/// eyedropper changes them inside the engine)
+fn sync_brush(state: &mut AppState, document: creative_domain::DocumentId) {
+    let Some(doc_state) = state.engine.document(document) else {
+        return;
+    };
+    let Some(brush_id) = doc_state.active_brush else {
+        return;
+    };
+    let Some(preset) = doc_state.brush_engine.get_preset(brush_id) else {
+        return;
+    };
+    state.brush_color = preset.color;
+    state.brush_size = preset.base_size;
 }
 
 /// Keep the engine renderer viewport in sync with the canvas widget size
