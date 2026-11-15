@@ -84,6 +84,9 @@ pub fn update(state: &mut AppState, message: Message) {
                 doc_state.canvas.set_show_grid(!show);
             }
         }
+        Message::TogglePalette => {
+            state.palette_open = !state.palette_open;
+        }
         Message::WheelPage(page) => {
             state.wheel_page = page;
         }
@@ -134,7 +137,29 @@ pub fn update(state: &mut AppState, message: Message) {
         Message::AddLayer => {
             if let Some(doc_state) = state.engine.document_mut(document) {
                 let root = doc_state.layer_tree.root_id();
-                let name = format!("Layer {}", doc_state.layer_tree.layer_count());
+
+                // Number every new layer sequentially: find the highest
+                // "Layer N" already in use and add one, then keep bumping
+                // until the name is genuinely free (no duplicate errors).
+                let mut next = doc_state
+                    .layer_tree
+                    .all_layers()
+                    .iter()
+                    .filter_map(|layer| {
+                        layer
+                            .name
+                            .strip_prefix("Layer ")
+                            .and_then(|n| n.parse::<u32>().ok())
+                    })
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                let mut name = format!("Layer {}", next);
+                while doc_state.layer_tree.all_layers().iter().any(|l| l.name == name) {
+                    next += 1;
+                    name = format!("Layer {}", next);
+                }
+
                 match doc_state.layer_tree.add_layer(root, name) {
                     Ok(layer_id) => {
                         doc_state.active_layer = Some(layer_id);
@@ -258,49 +283,15 @@ fn pointer_event(msg: PointerMsg) -> PointerEvent {
     }
 }
 
-/// Colour swatches shown in the strip under the tool wheel
-pub const SWATCHES: &[creative_domain::Color] = &[
-    creative_domain::Color {
-        r: 0.10,
-        g: 0.10,
-        b: 0.12,
-        a: 1.0,
-    },
-    creative_domain::Color::WHITE,
-    creative_domain::Color {
-        r: 0.86,
-        g: 0.20,
-        b: 0.20,
-        a: 1.0,
-    },
-    creative_domain::Color {
-        r: 0.96,
-        g: 0.56,
-        b: 0.10,
-        a: 1.0,
-    },
-    creative_domain::Color {
-        r: 0.94,
-        g: 0.80,
-        b: 0.10,
-        a: 1.0,
-    },
-    creative_domain::Color {
-        r: 0.20,
-        g: 0.72,
-        b: 0.32,
-        a: 1.0,
-    },
-    creative_domain::Color {
-        r: 0.20,
-        g: 0.48,
-        b: 0.90,
-        a: 1.0,
-    },
-    creative_domain::Color {
-        r: 0.58,
-        g: 0.32,
-        b: 0.88,
-        a: 1.0,
-    },
+/// Quick-access colours in the strip (Copic codes for fast switching)
+pub const SWATCHES: &[(&str, (u8, u8, u8))] = &[
+    ("C-9", (33, 36, 37)),
+    ("W-0", (246, 246, 242)),
+    ("R29", (183, 43, 43)),
+    ("YR09", (232, 93, 4)),
+    ("Y08", (240, 214, 57)),
+    ("YG07", (105, 158, 60)),
+    ("B16", (45, 134, 196)),
+    ("V09", (122, 74, 141)),
+    ("E29", (107, 58, 36)),
 ];

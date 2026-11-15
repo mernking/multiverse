@@ -4,6 +4,7 @@
 //! canvas with floating tool, layer and colour panels, Concepts-style.
 
 mod canvas_view;
+mod copic;
 mod icons;
 mod message;
 mod state;

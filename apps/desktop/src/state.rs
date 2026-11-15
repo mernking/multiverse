@@ -23,6 +23,8 @@ pub struct AppState {
     pub brush_color: Color,
     /// Whether the layers panel is open
     pub layers_panel_open: bool,
+    /// Whether the Copic palette panel is open
+    pub palette_open: bool,
     /// Whether the radial tool wheel is expanded
     pub wheel_open: bool,
     /// Screen position of the tool wheel centre
@@ -101,6 +103,7 @@ impl AppState {
             brush_size,
             brush_color,
             layers_panel_open: true,
+            palette_open: false,
             wheel_open: false,
             wheel_pos: (64.0, 150.0),
             wheel_drag: None,

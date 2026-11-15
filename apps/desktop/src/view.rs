@@ -18,6 +18,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         top_bar(state),
         tool_wheel(state),
         color_strip(state),
+        copic_palette(state),
         layers_panel(state),
     ];
     if let Some(overlay) = wheel_drag_overlay(state) {
@@ -57,6 +58,7 @@ fn top_bar(state: &AppState) -> Element<'_, Message> {
         icon_button("plus", Message::ZoomIn, false),
         icon_button("maximize", Message::FitAll, false),
         icon_button("rotate-ccw", Message::ResetView, false),
+        icon_button("layers", Message::ToggleLayersPanel, state.layers_panel_open),
     ]
     .spacing(4)
     .align_y(alignment::Vertical::Center);
@@ -339,36 +341,100 @@ fn icon_button(icon_name: &str, message: Message, active: bool) -> Element<'stat
     .into()
 }
 
-/// Colour swatches + brush size, floating under the wheel
+/// Colour strip: current colour dot, Copic quick swatches, brush size and
+/// a button that opens the full Copic palette panel
 fn color_strip(state: &AppState) -> Element<'_, Message> {
-    let swatches = SWATCHES.iter().map(|color| {
-        let color = *color;
+    // Current colour dot (shows the active brush colour at a glance)
+    let current = container(space::horizontal().height(20.0))
+        .width(20.0)
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(iced::Background::Color(theme::to_iced(state.brush_color))),
+            border: iced::Border {
+                color: theme::PANEL_BORDER,
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            text_color: None,
+            shadow: Default::default(),
+            snap: false,
+        });
+
+    let swatches = SWATCHES.iter().map(|(code, (r, g, b))| {
+        let color = crate::copic::to_color(*r, *g, *b);
+        let code = *code;
         let selected = color == state.brush_color;
-        let dot = container(space::horizontal().height(16.0))
-            .width(16.0)
-            .style(move |_theme| iced::widget::container::Style {
-                background: Some(iced::Background::Color(theme::to_iced(color))),
-                border: iced::Border {
-                    color: if selected {
-                        theme::ACCENT
-                    } else {
-                        theme::PANEL_BORDER
-                    },
-                    width: if selected { 2.0 } else { 1.0 },
-                    radius: 8.0.into(),
+        let dot = container(
+            text(code).size(7).color(if selected {
+                Color::WHITE
+            } else {
+                theme::TEXT_MUTED
+            }),
+        )
+        .width(24.0)
+        .height(20.0)
+        .align_x(alignment::Horizontal::Center)
+        .align_y(alignment::Vertical::Center)
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(iced::Background::Color(theme::to_iced(color))),
+            border: iced::Border {
+                color: if selected {
+                    theme::ACCENT
+                } else {
+                    theme::PANEL_BORDER
                 },
-                text_color: None,
-                shadow: Default::default(),
-                snap: false,
-            });
+                width: if selected { 2.0 } else { 1.0 },
+                radius: 4.0.into(),
+            },
+            text_color: None,
+            shadow: Default::default(),
+            snap: false,
+        });
 
         mouse_area(dot).on_press(Message::Color(color)).into()
     });
 
+    // Palette button: opens the full Copic palette panel
+    let palette_btn = mouse_area(
+        container(
+            svg(icons::icon("palette"))
+                .width(15.0)
+                .height(15.0)
+                .style(theme::icon_style(if state.palette_open {
+                    Color::WHITE
+                } else {
+                    theme::TEXT
+                })),
+        )
+        .width(24.0)
+        .height(20.0)
+        .align_x(alignment::Horizontal::Center)
+        .align_y(alignment::Vertical::Center)
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(iced::Background::Color(if state.palette_open {
+                theme::ACCENT
+            } else {
+                Color::from_rgba(0.94, 0.92, 0.86, 1.0)
+            })),
+            border: iced::Border {
+                color: theme::PANEL_BORDER,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            text_color: None,
+            shadow: Default::default(),
+            snap: false,
+        }),
+    )
+    .on_press(Message::TogglePalette);
+
     let strip = container(
         column![
+            row![current]
+                .spacing(4)
+                .align_y(alignment::Vertical::Center),
             row(swatches.collect::<Vec<_>>()).spacing(4),
             row![
+                palette_btn,
                 text(format!("{:.0}px", state.brush_size))
                     .size(10)
                     .color(theme::TEXT_MUTED),
@@ -388,6 +454,92 @@ fn color_strip(state: &AppState) -> Element<'_, Message> {
     // intercept pointer events (opaque), the rest stays canvas
     pin(opaque(strip))
         .x(12.0)
+        .y(256.0)
+        .into()
+}
+
+/// Copic palette panel: every Copic family with its swatch rows, floating
+/// beside the colour strip. Clicking a swatch sets the brush colour; the
+/// footer shows the Copic code of the current colour.
+fn copic_palette(state: &AppState) -> Element<'_, Message> {
+    if !state.palette_open {
+        return space::horizontal().width(0.0).height(0.0).into();
+    }
+
+    let mut family_rows: Vec<Element<'_, Message>> = Vec::new();
+    for family in crate::copic::FAMILIES {
+        let mut swatch_row = row![text(family.code).size(9).color(theme::TEXT_MUTED)]
+            .spacing(3)
+            .align_y(alignment::Vertical::Center);
+
+        for (_code, (r, g, b)) in family.swatches {
+            let color = crate::copic::to_color(*r, *g, *b);
+            let selected = color == state.brush_color;
+            swatch_row = swatch_row.push(
+                mouse_area(
+                    container(space::horizontal().height(16.0))
+                        .width(16.0)
+                        .style(move |_theme| iced::widget::container::Style {
+                            background: Some(iced::Background::Color(theme::to_iced(color))),
+                            border: iced::Border {
+                                color: if selected {
+                                    theme::ACCENT
+                                } else {
+                                    theme::PANEL_BORDER
+                                },
+                                width: if selected { 2.0 } else { 1.0 },
+                                radius: 3.0.into(),
+                            },
+                            text_color: None,
+                            shadow: Default::default(),
+                            snap: false,
+                        }),
+                )
+                .on_press(Message::Color(color)),
+            );
+        }
+
+        family_rows.push(swatch_row.into());
+    }
+
+    // Footer: Copic code of the current colour (if it is a Copic colour)
+    let current_code = crate::copic::find_code(&state.brush_color)
+        .map(String::from)
+        .unwrap_or_else(|| String::from("custom"));
+
+    let header = row![
+        container(
+            svg(icons::icon("palette"))
+                .width(13.0)
+                .height(13.0)
+                .style(theme::icon_style(theme::TEXT_MUTED))
+        ),
+        text("Copic").size(12).color(theme::TEXT),
+        space::horizontal().width(Length::Fill),
+        icon_button("x", Message::TogglePalette, false),
+    ]
+    .spacing(6)
+    .align_y(alignment::Vertical::Center);
+
+    let panel = container(
+        column![
+            header,
+            scrollable(column(family_rows).spacing(5)).height(Length::Fill),
+            row![
+                text("Color:").size(10).color(theme::TEXT_MUTED),
+                text(current_code).size(10).color(theme::TEXT),
+            ]
+            .spacing(4),
+        ]
+        .spacing(6),
+    )
+    .padding(8)
+    .width(210)
+    .height(340)
+    .style(theme::panel_style);
+
+    pin(opaque(panel))
+        .x(184.0)
         .y(256.0)
         .into()
 }

@@ -109,6 +109,9 @@ pub struct StrokeStyle {
     pub join: StrokeJoin,
     pub dash_pattern: Vec<f32>,
     pub dash_offset: f32,
+    /// How the stroke is rendered (pen line, grainy pencil, soft brush)
+    #[serde(default)]
+    pub finish: StrokeFinish,
 }
 
 impl Default for StrokeStyle {
@@ -120,8 +123,21 @@ impl Default for StrokeStyle {
             join: StrokeJoin::Round,
             dash_pattern: Vec::new(),
             dash_offset: 0.0,
+            finish: StrokeFinish::default(),
         }
     }
+}
+
+/// Rendering finish of a stroke, mirroring the tool that drew it
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum StrokeFinish {
+    /// Crisp uniform line (pen tool)
+    #[default]
+    Pen,
+    /// Grainy, slightly translucent graphite look (pencil tool)
+    Pencil,
+    /// Wide, soft-edged paint stroke (brush tool)
+    Brush,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,12 +213,11 @@ pub struct PathGeometry {
 
 /// Build smooth path segments from a polyline of points.
 ///
-/// Uses the quadratic-midpoint technique: each input point acts as the
-/// control point of a quadratic curve whose endpoints are the midpoints of
-/// its neighbouring segments, then converts each quadratic to an equivalent
-/// cubic (PathSegment::CubicTo). The first and last points are joined with
-/// straight lines. This turns jagged pointer samples into smooth curves,
-/// like Concepts' stroke smoothing.
+/// Fits a uniform Catmull-Rom spline through the input points, converted
+/// to cubic bezier segments (CubicTo). The curve passes through every
+/// input point with continuous tangent direction, which is the classic
+/// pen-tool stroke fit; the first/last points are extended naturally.
+/// This turns jagged pointer samples into smooth bezier curves.
 pub fn smooth_segments(points: &[Point2]) -> Vec<PathSegment> {
     if points.len() < 2 {
         return Vec::new();
@@ -215,31 +230,28 @@ pub fn smooth_segments(points: &[Point2]) -> Vec<PathSegment> {
         return segments;
     }
 
-    let mut on_curve = points[0]; // current path position
-    for window in points.windows(3) {
-        let p1 = window[1];
-        let p2 = window[2];
-        // Quadratic control is p1; the curve ends at the midpoint of p1..p2
-        let end_mid = Point2::new(
-            (p1.x + p2.x) / 2.0,
-            (p1.y + p2.y) / 2.0,
-        );
-        // Quadratic (on_curve, p1, end_mid) -> cubic control points
+    // Catmull-Rom: for each segment (p1 -> p2) the tangent at p1 is
+    // (p2 - p0) / 2 and at p2 is (p3 - p1) / 2; converting to bezier
+    // control points multiplies tangents by 1/3.
+    let mut index = 0;
+    while index + 1 < points.len() {
+        let p0 = if index == 0 { points[0] } else { points[index - 1] };
+        let p1 = points[index];
+        let p2 = points[index + 1];
+        let p3 = if index + 2 < points.len() { points[index + 2] } else { p2 };
+
         let c1 = Point2::new(
-            on_curve.x + (p1.x - on_curve.x) * 2.0 / 3.0,
-            on_curve.y + (p1.y - on_curve.y) * 2.0 / 3.0,
+            p1.x + (p2.x - p0.x) / 6.0,
+            p1.y + (p2.y - p0.y) / 6.0,
         );
         let c2 = Point2::new(
-            end_mid.x + (p1.x - end_mid.x) * 2.0 / 3.0,
-            end_mid.y + (p1.y - end_mid.y) * 2.0 / 3.0,
+            p2.x - (p3.x - p1.x) / 6.0,
+            p2.y - (p3.y - p1.y) / 6.0,
         );
-        segments.push(PathSegment::CubicTo(c1, c2, end_mid));
-        on_curve = end_mid;
+        segments.push(PathSegment::CubicTo(c1, c2, p2));
+        index += 1;
     }
 
-    // Finish with a straight line to the final point
-    let last = points[points.len() - 1];
-    segments.push(PathSegment::LineTo(last));
     segments
 }
 

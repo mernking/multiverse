@@ -39,6 +39,8 @@ pub enum Message {
     AddLayer,
     /// Show or hide the canvas grid
     ToggleGrid,
+    /// Open or close the Copic colour palette panel
+    TogglePalette,
     /// Switch the tool wheel page (0 = drawing tools, 1 = shape/nav tools)
     WheelPage(usize),
     /// Press on the tool wheel hub (may start a drag or toggle)

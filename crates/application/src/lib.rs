@@ -770,15 +770,25 @@ impl Application {
                                 let mut path = PathGeometry::new();
                                 path.segments = segments;
 
-                                // Use the active brush style when available
+                                // Use the active brush style when available; the
+                                // tool decides the stroke finish (pen line,
+                                // grainy pencil, soft brush)
+                                let tool = doc_state.canvas.active_tool();
                                 let (width, color) = doc_state.active_brush
                                     .and_then(|id| doc_state.brush_engine.get_preset(id))
                                     .map(|preset| (preset.base_size, preset.color))
                                     .unwrap_or((2.0, Color::BLACK));
 
+                                let (finish, width) = match tool {
+                                    Tool::Pencil => (creative_geometry::StrokeFinish::Pencil, width * 0.7),
+                                    Tool::Brush => (creative_geometry::StrokeFinish::Brush, width * 2.0),
+                                    _ => (creative_geometry::StrokeFinish::Pen, width),
+                                };
+
                                 path.stroke = Some(StrokeStyle {
                                     width,
                                     color,
+                                    finish,
                                     ..StrokeStyle::default()
                                 });
 
@@ -992,10 +1002,28 @@ impl Application {
         if let Some(layer_id) = children.first() {
             Ok((*layer_id, Vec::new()))
         } else {
-            // Create a default layer
-            let layer_id = doc_state.layer_tree.add_layer(root, "Layer 1")?;
+            // Create a default layer with a unique sequential name
+            let layer_id = doc_state.layer_tree.add_layer(root, Self::unique_layer_name(doc_state))?;
             Ok((layer_id, vec![AppEvent::LayerAdded(document_id, layer_id)]))
         }
+    }
+
+    /// Next free "Layer N" name for the document
+    fn unique_layer_name(doc_state: &DocumentState) -> String {
+        let next = doc_state
+            .layer_tree
+            .all_layers()
+            .iter()
+            .filter_map(|layer| {
+                layer
+                    .name
+                    .strip_prefix("Layer ")
+                    .and_then(|n| n.parse::<u32>().ok())
+            })
+            .max()
+            .unwrap_or(0)
+            + 1;
+        format!("Layer {}", next)
     }
 
     /// Set the layer new content is added to

@@ -9,7 +9,9 @@ use iced::{Element, Point, Radians, Rectangle, Renderer, Size};
 
 use creative_canvas::{ShapeTool, ToolState, Viewport as CanvasViewport};
 use creative_domain::Point2;
-use creative_geometry::{Geometry as EngineGeometry, PathSegment, ShapeType as GeometryShapeType};
+use creative_geometry::{
+    Geometry as EngineGeometry, PathSegment, ShapeType as GeometryShapeType, StrokeFinish,
+};
 
 use crate::message::{Message, PointerMsg};
 use crate::state::AppState;
@@ -231,14 +233,22 @@ impl CanvasView<'_> {
 
         match geometry {
             EngineGeometry::Path(path) => {
-                let iced_path = path_to_iced(canvas, viewport, &path.segments);
                 if let Some(fill) = path.fill {
+                    let iced_path = path_to_iced(canvas, viewport, &path.segments);
                     let mut color = theme::to_iced(fill);
                     color.a *= layer_opacity;
                     frame.fill(&iced_path, color);
                 }
                 if let Some(style) = &path.stroke {
-                    frame.stroke(&iced_path, stroke_of(style));
+                    stroke_with_finish(
+                        frame,
+                        canvas,
+                        viewport,
+                        &path.segments,
+                        style,
+                        zoom,
+                        layer_opacity,
+                    );
                 }
             }
             EngineGeometry::Shape(shape) => {
@@ -289,14 +299,26 @@ impl CanvasView<'_> {
                 if points.len() < 2 {
                     return;
                 }
-                let brush_color = theme::to_iced(self.state.brush_color);
-                let path = segments_to_iced(canvas, viewport, &creative_geometry::smooth_segments(points));
-                frame.stroke(
-                    &path,
-                    Stroke::default()
-                        .with_width(self.state.brush_size * zoom)
-                        .with_color(brush_color),
-                );
+
+                // Mirror the engine's tool → finish/width mapping so the
+                // preview looks exactly like the committed stroke
+                let (finish, width) = match canvas.active_tool() {
+                    creative_canvas::Tool::Pencil => {
+                        (StrokeFinish::Pencil, self.state.brush_size * 0.7)
+                    }
+                    creative_canvas::Tool::Brush => {
+                        (StrokeFinish::Brush, self.state.brush_size * 2.0)
+                    }
+                    _ => (StrokeFinish::Pen, self.state.brush_size),
+                };
+                let style = creative_geometry::StrokeStyle {
+                    width,
+                    color: self.state.brush_color,
+                    finish,
+                    ..creative_geometry::StrokeStyle::default()
+                };
+                let segments = creative_geometry::smooth_segments(points);
+                stroke_with_finish(frame, canvas, viewport, &segments, &style, zoom, 1.0);
             }
             ToolState::CreatingShape {
                 start,
@@ -348,6 +370,113 @@ fn to_screen(
     Point::new(screen.x as f32, screen.y as f32)
 }
 
+/// Convert engine path segments into an iced path, offset by (dx, dy)
+/// screen pixels. Used by the finish renderers for pencil grain jitter.
+fn path_to_iced_offset(
+    canvas: &creative_canvas::Canvas,
+    viewport: CanvasViewport,
+    segments: &[PathSegment],
+    dx: f32,
+    dy: f32,
+) -> Path {
+    Path::new(|builder| {
+        for segment in segments {
+            match segment {
+                PathSegment::MoveTo(point) => {
+                    let p = to_screen(canvas, viewport, *point);
+                    builder.move_to(Point::new(p.x + dx, p.y + dy));
+                }
+                PathSegment::LineTo(point) => {
+                    let p = to_screen(canvas, viewport, *point);
+                    builder.line_to(Point::new(p.x + dx, p.y + dy));
+                }
+                PathSegment::CubicTo(c1, c2, end) => {
+                    let s1 = to_screen(canvas, viewport, *c1);
+                    let s2 = to_screen(canvas, viewport, *c2);
+                    let se = to_screen(canvas, viewport, *end);
+                    builder.bezier_curve_to(
+                        Point::new(s1.x + dx, s1.y + dy),
+                        Point::new(s2.x + dx, s2.y + dy),
+                        Point::new(se.x + dx, se.y + dy),
+                    );
+                }
+                PathSegment::ClosePath => builder.close(),
+            }
+        }
+    })
+}
+
+/// Render a stroke honouring its finish, like real drawing tools:
+///
+/// - **Pen**: a single crisp pass — a clean ink line.
+/// - **Pencil**: three slightly offset, translucent passes of reduced
+///   width, which reads as grainy graphite on paper.
+/// - **Brush**: a wide, soft translucent underlay plus a narrower main
+///   pass, giving a soft-edged paint look.
+///
+/// `alpha` is the extra transparency multiplier (layer opacity).
+fn stroke_with_finish(
+    frame: &mut Frame,
+    canvas: &creative_canvas::Canvas,
+    viewport: CanvasViewport,
+    segments: &[PathSegment],
+    style: &creative_geometry::StrokeStyle,
+    zoom: f32,
+    alpha: f32,
+) {
+    let base = theme::to_iced(style.color);
+    let width = (style.width * zoom).max(0.5);
+
+    match style.finish {
+        StrokeFinish::Pencil => {
+            let passes: [(f32, f32, f32, f32); 3] = [
+                (0.0, 0.0, 1.0, 0.55),
+                (0.7, -0.6, 0.85, 0.35),
+                (-0.6, 0.7, 0.7, 0.3),
+            ];
+            for (dx, dy, width_scale, pass_alpha) in passes {
+                let mut color = base;
+                color.a *= pass_alpha * alpha;
+                let path = path_to_iced_offset(canvas, viewport, segments, dx, dy);
+                frame.stroke(
+                    &path,
+                    Stroke::default()
+                        .with_width(width * width_scale)
+                        .with_color(color),
+                );
+            }
+        }
+        StrokeFinish::Brush => {
+            // Soft wide underlay
+            let mut under = base;
+            under.a *= 0.25 * alpha;
+            let path = path_to_iced_offset(canvas, viewport, segments, 0.0, 0.0);
+            frame.stroke(
+                &path,
+                Stroke::default()
+                    .with_width(width * 1.35)
+                    .with_color(under),
+            );
+            // Main pass
+            let mut main = base;
+            main.a *= 0.8 * alpha;
+            frame.stroke(
+                &path,
+                Stroke::default().with_width(width).with_color(main),
+            );
+        }
+        StrokeFinish::Pen => {
+            let mut color = base;
+            color.a *= alpha;
+            let path = path_to_iced_offset(canvas, viewport, segments, 0.0, 0.0);
+            frame.stroke(
+                &path,
+                Stroke::default().with_width(width).with_color(color),
+            );
+        }
+    }
+}
+
 /// Convert engine path segments into an iced path
 fn path_to_iced(
     canvas: &creative_canvas::Canvas,
@@ -370,9 +499,6 @@ fn path_to_iced(
         }
     })
 }
-
-/// Alias kept for the preview path builder
-use path_to_iced as segments_to_iced;
 
 /// Convert a shape geometry into an iced path
 fn shape_to_iced(

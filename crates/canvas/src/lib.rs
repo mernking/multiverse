@@ -152,7 +152,6 @@ pub struct Canvas {
     spatial_index: RTree<SpatialObject>,
     geometries: HashMap<ObjectId, creative_geometry::Geometry>,
     document_id: DocumentId,
-    spatial_dirty: bool,
 }
 
 impl Canvas {
@@ -165,7 +164,7 @@ impl Canvas {
             active_tool: Tool::Select, tool_state: ToolState::Idle,
         };
         state.camera.zoom = state.config.default_zoom;
-        Self { state, spatial_index: RTree::new(), geometries: HashMap::new(), document_id, spatial_dirty: false }
+        Self { state, spatial_index: RTree::new(), geometries: HashMap::new(), document_id }
     }
     
     pub fn state(&self) -> &CanvasState { &self.state }
@@ -175,44 +174,48 @@ impl Canvas {
     pub fn document_id(&self) -> DocumentId { self.document_id }
     
     pub fn add_geometry(&mut self, object_id: ObjectId, geometry: creative_geometry::Geometry) {
+        self.remove_index_entry(object_id);
         let rect = geometry.bounding_box();
         let bbox = creative_geometry::BoundingBox::new(rect.min, rect.max);
         let geometry_id = geometry.id();
         self.geometries.insert(object_id, geometry);
         let spatial_obj = SpatialObject { id: object_id, bbox, geometry_id };
         self.spatial_index.insert(spatial_obj);
-        self.spatial_dirty = true;
     }
-    
+
     pub fn remove_geometry(&mut self, object_id: ObjectId) -> Option<creative_geometry::Geometry> {
         let geometry = self.geometries.remove(&object_id)?;
-        // Drop the matching entry from the spatial index (envelope probe)
-        let rect = geometry.bounding_box();
-        let probe = SpatialObject {
-            id: object_id,
-            bbox: creative_geometry::BoundingBox::new(rect.min, rect.max),
-            geometry_id: geometry.id(),
-        };
-        self.spatial_index.remove(&probe);
-        self.spatial_dirty = true;
+        self.remove_index_entry(object_id);
         Some(geometry)
     }
-    
+
     pub fn update_geometry(&mut self, object_id: ObjectId, geometry: creative_geometry::Geometry) {
+        self.remove_index_entry(object_id);
         let rect = geometry.bounding_box();
         let bbox = creative_geometry::BoundingBox::new(rect.min, rect.max);
         let geometry_id = geometry.id();
         self.geometries.insert(object_id, geometry);
         let spatial_obj = SpatialObject { id: object_id, bbox, geometry_id };
         self.spatial_index.insert(spatial_obj);
-        self.spatial_dirty = true;
+    }
+
+    /// Drop the spatial-index entry for an object using its current envelope
+    fn remove_index_entry(&mut self, object_id: ObjectId) {
+        if let Some(existing) = self.geometries.get(&object_id) {
+            let rect = existing.bounding_box();
+            let probe = SpatialObject {
+                id: object_id,
+                bbox: creative_geometry::BoundingBox::new(rect.min, rect.max),
+                geometry_id: existing.id(),
+            };
+            self.spatial_index.remove(&probe);
+        }
     }
     
     pub fn get_geometry(&self, object_id: ObjectId) -> Option<&creative_geometry::Geometry> { self.geometries.get(&object_id) }
     pub fn geometries(&self) -> &HashMap<ObjectId, creative_geometry::Geometry> { &self.geometries }
     
     pub fn query_rect(&self, rect: Rect) -> Vec<ObjectId> {
-        if self.spatial_dirty { return self.geometries.keys().copied().collect(); }
         let aabb = rstar::AABB::from_corners([rect.min.x, rect.min.y], [rect.max.x, rect.max.y]);
         self.spatial_index.locate_in_envelope_intersecting(aabb).map(|obj| obj.id).collect()
     }

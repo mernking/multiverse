@@ -1041,6 +1041,7 @@ impl BrushEngine {
             join: StrokeJoin::Round,
             dash_pattern: Vec::new(),
             dash_offset: 0.0,
+            finish: creative_geometry::StrokeFinish::Brush,
         });
         path.fill = Some(preset.color);
         
