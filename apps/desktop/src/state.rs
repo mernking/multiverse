@@ -35,6 +35,8 @@ pub struct AppState {
     pub wheel_drag: Option<WheelDrag>,
     /// In-progress transform-gizmo drag (move/scale/rotate)
     pub gizmo_drag: Option<GizmoDrag>,
+    /// In-progress color swatch drag
+    pub color_drag: Option<ColorDrag>,
     /// Imported images decoded for rendering, keyed by engine image id
     pub image_handles: std::collections::HashMap<uuid::Uuid, ImageEntry>,
     /// Current tool wheel page (0 = drawing, 1 = shapes/navigation)
@@ -108,6 +110,17 @@ pub struct GizmoDrag {
     pub start_angle: f64,
 }
 
+/// Drag state for moving the color swatch around the workspace
+#[derive(Debug, Clone, Copy)]
+pub struct ColorDrag {
+    /// First movement point after the press (None until the mouse moves)
+    pub start: Option<(f32, f32)>,
+    /// Swatch position when the drag began
+    pub origin: (f32, f32),
+    /// Whether the pointer has moved far enough to count as a drag
+    pub moved: bool,
+}
+
 impl AppState {
     /// Create the initial application state
     pub fn new() -> Self {
@@ -164,6 +177,7 @@ impl AppState {
             wheel_pos: (64.0, 150.0),
             wheel_drag: None,
             gizmo_drag: None,
+            color_drag: None,
             image_handles: std::collections::HashMap::new(),
             wheel_page: 0,
             active_layer: None,

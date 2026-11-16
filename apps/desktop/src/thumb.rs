@@ -138,6 +138,18 @@ impl LayerThumb<'_> {
                         Stroke::default().with_color(color).with_width(1.5),
                     );
                 }
+                EngineGeometry::Image(image) => {
+                    // Draw imported image thumbnail
+                    if let Some(entry) = self.state.image_handles.get(&image.image_id) {
+                        let rect_min = to_thumb(Point2::new(image.rect.min.x, image.rect.min.y));
+                        let rect_max = to_thumb(Point2::new(image.rect.max.x, image.rect.max.y));
+                        let rect = iced::Rectangle::new(
+                            iced::Point::new(rect_min.x.min(rect_max.x), rect_min.y.min(rect_max.y)),
+                            iced::Size::new((rect_max.x - rect_min.x).abs(), (rect_max.y - rect_min.y).abs()),
+                        );
+                        frame.draw_image(rect, &entry.handle);
+                    }
+                }
                 _ => {}
             }
         }

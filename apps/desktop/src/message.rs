@@ -64,6 +64,12 @@ pub enum Message {
     WheelDrag(f32, f32),
     /// Release the tool wheel drag (click = toggle, drag = move)
     WheelRelease,
+    /// Press on the color swatch (may start a drag or toggle palette)
+    ColorPress,
+    /// Drag the color swatch to a new screen position
+    ColorDrag(f32, f32),
+    /// Release the color swatch drag (click = toggle palette, drag = move)
+    ColorRelease,
     /// Open the media import dialog (images and videos)
     ImportMedia,
     /// Processed media ready to place on the canvas

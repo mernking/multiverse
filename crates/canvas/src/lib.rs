@@ -251,6 +251,13 @@ impl Canvas {
         }
         bounds
     }
+
+    /// Get the transform of the first selected object (for gizmo rotation)
+    pub fn selection_transform(&self) -> Option<creative_domain::Transform2D> {
+        let first_id = self.state.selected_objects.first()?;
+        let geometry = self.geometries.get(first_id)?;
+        Some(geometry.transform())
+    }
     
     pub fn query_rect(&self, rect: Rect) -> Vec<ObjectId> {
         let aabb = rstar::AABB::from_corners([rect.min.x, rect.min.y], [rect.max.x, rect.max.y]);
@@ -416,7 +423,16 @@ impl Canvas {
             ToolState::Zooming { .. } => ToolAction::Zoom,
             ToolState::Rotating { .. } => { self.state.is_rotating = false; self.state.rotation_start = None; ToolAction::Rotate }
             ToolState::Drawing { start: _, current: _, points } => { if points.len() > 1 { ToolAction::DrawStroke { points } } else { ToolAction::None } }
-            ToolState::CreatingShape { start, current, shape_type } => { ToolAction::CreateShape { shape_type, rect: Rect::new(start, current) } }
+            ToolState::CreatingShape { start, current, shape_type } => {
+                    let rect = Rect::new(start, current);
+                    // For lines, pass the actual start/end points to preserve drag direction
+                    let (start_pt, end_pt) = if shape_type == ShapeTool::Line {
+                        (Some(start), Some(current))
+                    } else {
+                        (None, None)
+                    };
+                    ToolAction::CreateShape { shape_type, rect, start: start_pt, end: end_pt }
+                }
             ToolState::Sampling { color } => ToolAction::PickColor(color),
             ToolState::Measuring { start, current } => { ToolAction::CreateMeasurement { start, end: current } }
             _ => ToolAction::None,
@@ -476,7 +492,7 @@ impl Canvas {
 
 /// Actions that can result from tool input
 #[derive(Debug, Clone)]
-pub enum ToolAction { None, SelectSingle, SelectRect(Rect), Pan, Zoom, Rotate, DrawStroke { points: Vec<Point2> }, CreateShape { shape_type: ShapeTool, rect: Rect }, CreateMeasurement { start: Point2, end: Point2 }, PickColor(Option<Color>) }
+pub enum ToolAction { None, SelectSingle, SelectRect(Rect), Pan, Zoom, Rotate, DrawStroke { points: Vec<Point2> }, CreateShape { shape_type: ShapeTool, rect: Rect, start: Option<Point2>, end: Option<Point2> }, CreateMeasurement { start: Point2, end: Point2 }, PickColor(Option<Color>) }
 
 /// A key translated into input for the text tool's active draft
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

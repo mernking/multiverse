@@ -142,6 +142,48 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
                 }
             }
         }
+        Message::ColorPress => {
+            state.color_drag = Some(crate::state::ColorDrag {
+                start: None,
+                origin: state.color_drag.as_ref().map(|d| d.origin).unwrap_or((16.0, 100.0)),
+                moved: false,
+            });
+        }
+        Message::ColorDrag(x, y) => {
+            if let Some(drag) = &mut state.color_drag {
+                let (sx, sy) = match drag.start {
+                    Some(start) => start,
+                    None => {
+                        drag.start = Some((x, y));
+                        return iced::Task::none();
+                    }
+                };
+                let (dx, dy) = (x - sx, y - sy);
+                if !drag.moved && dx.hypot(dy) < 6.0 {
+                    return iced::Task::none();
+                }
+                drag.moved = true;
+                // Keep the color swatch clear of the top bar
+                const MIN_CX: f32 = 16.0;
+                const MIN_CY: f32 = 96.0;
+                let cx = (drag.origin.0 + dx).max(MIN_CX);
+                let cy = (drag.origin.1 + dy).max(MIN_CY);
+                // Also keep it from going off-screen
+                let max_cx = state.canvas_size.0 - 56.0;
+                let max_cy = state.canvas_size.1 - 56.0;
+                let cx = cx.min(max_cx);
+                let cy = cy.min(max_cy);
+                state.color_drag.as_mut().unwrap().origin = (cx, cy);
+            }
+        }
+        Message::ColorRelease => {
+            if let Some(drag) = state.color_drag.take() {
+                if !drag.moved {
+                    // A plain click on the swatch toggles the palette
+                    state.palette_open = !state.palette_open;
+                }
+            }
+        }
         Message::ToggleLayerVisible(layer_id) => {
             if let Some(doc_state) = state.engine.document_mut(document) {
                 let visible = doc_state

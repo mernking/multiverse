@@ -831,8 +831,8 @@ impl Application {
                             }
                         }
 
-                        creative_canvas::ToolAction::CreateShape { shape_type, rect } => {
-                            let mut geometry = Self::create_shape_geometry(shape_type, rect);
+                        creative_canvas::ToolAction::CreateShape { shape_type, rect, start, end } => {
+                            let mut geometry = Self::create_shape_geometry(shape_type, rect, start, end);
 
                             // Shapes respond to the active brush: same colour
                             // and width as the pen/pencil/brush would use
@@ -1171,7 +1171,12 @@ impl Application {
     }
 
     /// Create shape geometry
-    fn create_shape_geometry(shape_type: creative_canvas::ShapeTool, rect: Rect) -> Geometry {
+    fn create_shape_geometry(
+        shape_type: creative_canvas::ShapeTool,
+        rect: Rect,
+        start: Option<Point2>,
+        end: Option<Point2>,
+    ) -> Geometry {
         match shape_type {
             creative_canvas::ShapeTool::Rectangle => {
                 let shape = ShapeGeometry::new(ShapeType::Rectangle, rect);
@@ -1182,8 +1187,13 @@ impl Application {
                 Geometry::Shape(shape)
             }
             creative_canvas::ShapeTool::Line => {
-                let shape = ShapeGeometry::new(ShapeType::Line, rect);
-                Geometry::Shape(shape)
+                // For lines, use the actual drag endpoints if provided to preserve direction
+                let p1 = start.unwrap_or(rect.min);
+                let p2 = end.unwrap_or(rect.max);
+                let mut path = PathGeometry::new();
+                path.segments.push(PathSegment::MoveTo(p1));
+                path.segments.push(PathSegment::LineTo(p2));
+                Geometry::Path(path)
             }
             creative_canvas::ShapeTool::Polygon => {
                 let shape = ShapeGeometry::new(ShapeType::Polygon { sides: 6 }, rect);

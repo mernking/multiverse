@@ -13,15 +13,16 @@ use crate::theme;
 /// The whole workspace.
 ///
 /// The top bar is added last so it always paints on top: floating panels
-/// can never hide it.
+/// can never hide it. Tool wheel and color swatch are rendered above the
+/// layers panel so they remain accessible when the panel is open.
 pub fn view(state: &AppState) -> Element<'_, Message> {
     let mut layers = vec![
         crate::canvas_view::CanvasView::view(state),
-        tool_wheel(state),
-        color_swatch(state),
-        copic_palette(state),
-        layers_panel(state),
-        top_bar(state),
+        layers_panel(state),      // Bottom-most floating panel
+        copic_palette(state),     // Palette above layers panel
+        tool_wheel(state),        // Tool wheel above palette
+        color_swatch(state),      // Color swatch on top
+        top_bar(state),           // Top bar always on top
     ];
     if let Some(overlay) = wheel_drag_overlay(state) {
         layers.push(overlay);
@@ -354,9 +355,11 @@ fn icon_button(icon_name: &str, message: Message, active: bool) -> Element<'stat
 }
 
 /// Floating colour swatch: one round dot showing the active brush colour.
-/// Clicking it opens the floating Copic palette panel.
+/// Clicking it opens the floating Copic palette panel. Can be dragged like the tool wheel.
 fn color_swatch(state: &AppState) -> Element<'_, Message> {
     const SWATCH_SIZE: f32 = 40.0;
+
+    let (cx, cy) = state.color_drag.as_ref().map(|d| d.origin).unwrap_or((16.0, 100.0));
 
     let dot = mouse_area(
         container(space::horizontal().height(SWATCH_SIZE))
@@ -382,11 +385,11 @@ fn color_swatch(state: &AppState) -> Element<'_, Message> {
                 snap: false,
             }),
     )
-    .on_press(Message::TogglePalette);
+    .on_press(Message::ColorPress);
 
     pin(opaque(dot))
-        .x(16.0)
-        .y(100.0)
+        .x(cx)
+        .y(cy)
         .into()
 }
 

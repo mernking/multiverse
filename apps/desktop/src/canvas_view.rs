@@ -503,7 +503,8 @@ impl CanvasView<'_> {
     }
 
     /// Gizmo layout for the current selection in screen space, when the
-    /// Select tool is active and something is selected
+    /// Select tool is active and something is selected.
+    /// The gizmo rotates with the selected object(s).
     fn gizmo_screen(&self, bounds: Rectangle) -> Option<GizmoScreen> {
         if self.state.active_tool != creative_canvas::Tool::Select {
             return None;
@@ -516,16 +517,52 @@ impl CanvasView<'_> {
             height: bounds.height as u32,
             scale_factor: 1.0,
         };
-        let min = to_screen(canvas, viewport, world_bounds.min);
-        let max = to_screen(canvas, viewport, world_bounds.max);
-        let corners = [
-            Point::new(min.x, min.y),
-            Point::new(max.x, min.y),
-            Point::new(max.x, max.y),
-            Point::new(min.x, max.y),
+
+        // Get the selection transform (from first selected object) for rotation
+        let selection_transform = canvas.selection_transform().unwrap_or(creative_domain::Transform2D::IDENTITY);
+
+        // World-space corners of the axis-aligned bounds
+        let world_corners = [
+            world_bounds.min,
+            creative_domain::Point2::new(world_bounds.max.x, world_bounds.min.y),
+            world_bounds.max,
+            creative_domain::Point2::new(world_bounds.min.x, world_bounds.max.y),
         ];
-        let top_center = Point::new((min.x + max.x) * 0.5, min.y);
-        let rotation = Point::new(top_center.x, min.y - GizmoScreen::ROTATION_STEM);
+
+        // Center of the bounds in world space
+        let center = world_bounds.center();
+
+        // Apply the selection transform to each corner
+        let transformed_corners: Vec<creative_domain::Point2> = world_corners
+            .iter()
+            .map(|c| {
+                let rel = creative_domain::Point2::new(c.x - center.x, c.y - center.y);
+                let rotated = selection_transform.transform_point(rel);
+                creative_domain::Point2::new(center.x + rotated.x, center.y + rotated.y)
+            })
+            .collect();
+
+        // Convert to screen space
+        let screen_corners: Vec<Point> = transformed_corners
+            .iter()
+            .map(|c| to_screen(canvas, viewport, *c))
+            .collect();
+
+        let corners = [
+            screen_corners[0],
+            screen_corners[1],
+            screen_corners[2],
+            screen_corners[3],
+        ];
+
+        // Rotation handle: above the top edge of the transformed bounds
+        // Find the top-most corner (minimum y in screen space)
+        let top_center = Point::new(
+            (corners[0].x + corners[1].x) * 0.5,
+            corners[0].y.min(corners[1].y),
+        );
+        let rotation = Point::new(top_center.x, top_center.y - GizmoScreen::ROTATION_STEM);
+
         Some(GizmoScreen { corners, rotation })
     }
 
