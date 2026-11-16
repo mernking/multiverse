@@ -27,6 +27,9 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     if let Some(overlay) = wheel_drag_overlay(state) {
         layers.push(overlay);
     }
+    if let Some(overlay) = color_drag_overlay(state) {
+        layers.push(overlay);
+    }
     stack(layers).into()
 }
 
@@ -385,12 +388,26 @@ fn color_swatch(state: &AppState) -> Element<'_, Message> {
                 snap: false,
             }),
     )
-    .on_press(Message::ColorPress);
+    .on_press(Message::ColorPress)
+    .on_move(|point| Message::ColorDrag(point.x, point.y))
+    .on_release(Message::ColorRelease);
 
     pin(opaque(dot))
         .x(cx)
         .y(cy)
         .into()
+}
+
+/// Full-window transparent layer that keeps receiving pointer events while
+/// the color swatch is being dragged
+fn color_drag_overlay(state: &AppState) -> Option<Element<'_, Message>> {
+    state.color_drag.map(|_| {
+        opaque(
+            mouse_area(space::horizontal().width(Length::Fill).height(Length::Fill))
+                .on_move(|point| Message::ColorDrag(point.x, point.y))
+                .on_release(Message::ColorRelease),
+        )
+    })
 }
 
 /// Copic palette panel: every Copic family with its swatch rows, floating

@@ -434,7 +434,14 @@ impl CanvasView<'_> {
                 shape_type,
             } => {
                 let rect = creative_domain::Rect::new(*start, *current);
-                let path = shape_tool_to_iced(canvas, viewport, *shape_type, rect);
+                // For lines, use actual start/current points for preview direction
+                let path = if *shape_type == ShapeTool::Line {
+                    let p1 = to_screen(canvas, viewport, *start);
+                    let p2 = to_screen(canvas, viewport, *current);
+                    Path::line(p1, p2)
+                } else {
+                    shape_tool_to_iced(canvas, viewport, *shape_type, rect)
+                };
                 frame.stroke(&path, accent);
             }
             ToolState::Selecting { start, current } => {
