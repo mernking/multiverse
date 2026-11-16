@@ -203,18 +203,16 @@ impl CanvasView<'_> {
 
         self.draw_grid(frame, canvas, viewport, bounds);
 
-        // Draw objects in painter's order: render_order is top-to-bottom,
-        // so paint from the bottom of the list upward.
-        for layer_id in doc_state.layer_tree.render_order().iter().rev() {
-            let Some(layer) = doc_state.layer_tree.get_layer(*layer_id) else {
-                continue;
-            };
-            if !layer.visible {
+        // Draw objects in painter's order: render_layers returns layers in
+        // render order (top-to-bottom) with effective visibility/opacity.
+        // We paint from the bottom of the list upward (bottom layer first).
+        for render_layer in doc_state.layer_tree.render_layers().iter().rev() {
+            if !render_layer.visible {
                 continue;
             }
-            let layer_opacity = layer.opacity;
+            let layer_opacity = render_layer.opacity;
 
-            for object_id in &layer.object_ids {
+            for object_id in &render_layer.object_ids {
                 let Some(geometry) = canvas.geometries().get(object_id) else {
                     continue;
                 };

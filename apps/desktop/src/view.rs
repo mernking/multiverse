@@ -525,7 +525,8 @@ fn layers_panel(state: &AppState) -> Element<'_, Message> {
                 return None; // skip the invisible root
             }
             let layer_id = *layer_id;
-            let visible = layer.visible;
+            // Use effective visibility (considers parent hierarchy)
+            let visible = doc_state.layer_tree.is_layer_visible(layer_id);
             let selected = state.active_layer == Some(layer_id);
 
             let eye_icon = if visible { "eye" } else { "eye-off" };

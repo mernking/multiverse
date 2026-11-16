@@ -370,7 +370,7 @@ impl Application {
         let mut canvas = canvas;
         for (object_id, object) in &document.objects {
             if let Some(geometry) = document.geometries.get(&object.geometry_id) {
-                canvas.add_geometry(*object_id, geometry.clone());
+                canvas.add_geometry_simple(*object_id, geometry.clone());
             }
         }
 
@@ -589,7 +589,7 @@ impl Application {
             }
             EditAction::EraseObjects { objects } => {
                 for (object_id, layer_id, geometry) in objects {
-                    doc_state.canvas.add_geometry(*object_id, geometry.clone());
+                    doc_state.canvas.add_geometry(*object_id, geometry.clone(), *layer_id);
                     if let Some(layer_id) = layer_id {
                         let _ = doc_state.layer_tree.add_object(*layer_id, *object_id);
                     }
@@ -616,7 +616,7 @@ impl Application {
 
         match &action {
             EditAction::AddObject { object_id, layer_id, geometry } => {
-                doc_state.canvas.add_geometry(*object_id, geometry.clone());
+                doc_state.canvas.add_geometry(*object_id, geometry.clone(), Some(*layer_id));
                 let _ = doc_state.layer_tree.add_object(*layer_id, *object_id);
             }
             EditAction::EraseObjects { objects } => {
@@ -743,10 +743,24 @@ impl Application {
         Ok(())
     }
 
+    /// Sync canvas layer visibility cache from layer tree
+    fn sync_layer_visibility(doc_state: &mut DocumentState) {
+        let visibility: HashMap<LayerId, bool> = doc_state
+            .layer_tree
+            .render_layers()
+            .iter()
+            .map(|layer| (layer.id, layer.visible))
+            .collect();
+        doc_state.canvas.update_layer_visibility(&visibility);
+    }
+
     /// Handle a normalized pointer input event against the active tool
     fn handle_pointer_input(doc_state: &mut DocumentState, event: creative_input::PointerEvent, viewport: CanvasViewport) -> Result<Vec<AppEvent>, AppError> {
         let document_id = doc_state.document.meta.id;
         let mut events = Vec::new();
+
+        // Ensure canvas has up-to-date layer visibility for hit-testing
+        Self::sync_layer_visibility(doc_state);
 
         match event.event_type {
             creative_input::PointerEventType::Down => {
@@ -818,7 +832,7 @@ impl Application {
 
                                 let object_id = ObjectId::new();
                                 let geometry = Geometry::Path(path);
-                                doc_state.canvas.add_geometry(object_id, geometry.clone());
+                                doc_state.canvas.add_geometry(object_id, geometry.clone(), Some(layer_id));
                                 doc_state.layer_tree.add_object(layer_id, object_id)?;
                                 Self::record_edit(
                                     doc_state,
@@ -855,7 +869,7 @@ impl Application {
                             events.extend(layer_events);
 
                             let object_id = ObjectId::new();
-                            doc_state.canvas.add_geometry(object_id, geometry.clone());
+                            doc_state.canvas.add_geometry(object_id, geometry.clone(), Some(layer_id));
                             doc_state.layer_tree.add_object(layer_id, object_id)?;
                             Self::record_edit(
                                 doc_state,
@@ -996,7 +1010,8 @@ impl Application {
                     // Delete selected objects
                     let selected = doc_state.selection.selected_ids();
                     for obj_id in selected {
-                        let _ = doc_state.canvas.remove_geometry(obj_id);
+                        doc_state.canvas.remove_geometry(obj_id);
+                        doc_state.canvas.remove_object_layer(obj_id);
                         // Remove from layer tree
                         for layer_id in doc_state.layer_tree.render_order() {
                             if let Some(layer) = doc_state.layer_tree.get_layer(*layer_id) {
@@ -1097,7 +1112,7 @@ impl Application {
 
         let object_id = ObjectId::new();
         let geometry = Geometry::Image(ImageGeometry::new(image_id, rect));
-        doc_state.canvas.add_geometry(object_id, geometry.clone());
+        doc_state.canvas.add_geometry(object_id, geometry.clone(), Some(layer_id));
         doc_state.layer_tree.add_object(layer_id, object_id)?;
         Self::record_edit(
             doc_state,
@@ -1152,7 +1167,7 @@ impl Application {
 
         let object_id = ObjectId::new();
         let geometry = Geometry::Text(text);
-        doc_state.canvas.add_geometry(object_id, geometry.clone());
+        doc_state.canvas.add_geometry(object_id, geometry.clone(), Some(layer_id));
         doc_state.layer_tree.add_object(layer_id, object_id)?;
         Self::record_edit(
             doc_state,
@@ -1304,6 +1319,7 @@ impl Application {
                 }
             }
             if let Some(geometry) = doc_state.canvas.remove_geometry(object_id) {
+                doc_state.canvas.remove_object_layer(object_id);
                 if let Some(layer_id) = holding_layer {
                     let _ = doc_state.layer_tree.remove_object(layer_id, object_id);
                 }

@@ -3,7 +3,7 @@
 //! This crate provides the infinite canvas system with world coordinates,
 //! camera transforms, viewport management, and spatial indexing.
 
-use creative_domain::{Color, DocumentId, ObjectId, Point2, Rect, Camera, Vector2};
+use creative_domain::{Color, DocumentId, LayerId, ObjectId, Point2, Rect, Camera, Vector2};
 use rstar::RTree;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -132,6 +132,7 @@ struct SpatialObject {
     id: ObjectId,
     bbox: creative_geometry::BoundingBox,
     geometry_id: creative_geometry::GeometryId,
+    layer_id: Option<LayerId>,
 }
 
 impl rstar::RTreeObject for SpatialObject {
@@ -156,6 +157,10 @@ pub struct Canvas {
     spatial_index: RTree<SpatialObject>,
     geometries: HashMap<ObjectId, creative_geometry::Geometry>,
     document_id: DocumentId,
+    /// Maps object ID to its layer ID for visibility filtering
+    object_to_layer: HashMap<ObjectId, LayerId>,
+    /// Cached layer visibility (layer_id -> effectively_visible)
+    layer_visibility: HashMap<LayerId, bool>,
 }
 
 impl Canvas {
@@ -168,7 +173,14 @@ impl Canvas {
             active_tool: Tool::Select, tool_state: ToolState::Idle,
         };
         state.camera.zoom = state.config.default_zoom;
-        Self { state, spatial_index: RTree::new(), geometries: HashMap::new(), document_id }
+        Self { 
+            state, 
+            spatial_index: RTree::new(), 
+            geometries: HashMap::new(), 
+            document_id,
+            object_to_layer: HashMap::new(),
+            layer_visibility: HashMap::new(),
+        }
     }
     
     pub fn state(&self) -> &CanvasState { &self.state }
@@ -177,18 +189,28 @@ impl Canvas {
     pub fn camera_mut(&mut self) -> &mut Camera { &mut self.state.camera }
     pub fn document_id(&self) -> DocumentId { self.document_id }
     
-    pub fn add_geometry(&mut self, object_id: ObjectId, geometry: creative_geometry::Geometry) {
+    /// Add geometry with its layer ID for visibility filtering
+    pub fn add_geometry(&mut self, object_id: ObjectId, geometry: creative_geometry::Geometry, layer_id: Option<LayerId>) {
         self.remove_index_entry(object_id);
         let rect = geometry.bounding_box();
         let bbox = creative_geometry::BoundingBox::new(rect.min, rect.max);
         let geometry_id = geometry.id();
         self.geometries.insert(object_id, geometry);
-        let spatial_obj = SpatialObject { id: object_id, bbox, geometry_id };
+        if let Some(layer_id) = layer_id {
+            self.object_to_layer.insert(object_id, layer_id);
+        }
+        let spatial_obj = SpatialObject { id: object_id, bbox, geometry_id, layer_id };
         self.spatial_index.insert(spatial_obj);
+    }
+
+    /// Backward-compatible add_geometry without layer (defaults to no layer filtering)
+    pub fn add_geometry_simple(&mut self, object_id: ObjectId, geometry: creative_geometry::Geometry) {
+        self.add_geometry(object_id, geometry, None);
     }
 
     pub fn remove_geometry(&mut self, object_id: ObjectId) -> Option<creative_geometry::Geometry> {
         let geometry = self.geometries.remove(&object_id)?;
+        self.object_to_layer.remove(&object_id);
         self.remove_index_entry(object_id);
         Some(geometry)
     }
@@ -199,18 +221,54 @@ impl Canvas {
         let bbox = creative_geometry::BoundingBox::new(rect.min, rect.max);
         let geometry_id = geometry.id();
         self.geometries.insert(object_id, geometry);
-        let spatial_obj = SpatialObject { id: object_id, bbox, geometry_id };
+        let layer_id = self.object_to_layer.get(&object_id).copied();
+        let spatial_obj = SpatialObject { id: object_id, bbox, geometry_id, layer_id };
         self.spatial_index.insert(spatial_obj);
+    }
+
+    /// Set the layer for an existing object (call after moving object between layers)
+    pub fn set_object_layer(&mut self, object_id: ObjectId, layer_id: LayerId) {
+        self.object_to_layer.insert(object_id, layer_id);
+        // Update spatial index entry
+        if let Some(geometry) = self.geometries.get(&object_id) {
+            let rect = geometry.bounding_box();
+            let bbox = creative_geometry::BoundingBox::new(rect.min, rect.max);
+            let geometry_id = geometry.id();
+            let spatial_obj = SpatialObject { id: object_id, bbox, geometry_id, layer_id: Some(layer_id) };
+            // Remove old entry and insert new one
+            self.remove_index_entry(object_id);
+            self.spatial_index.insert(spatial_obj);
+        }
+    }
+
+    /// Remove object's layer association
+    pub fn remove_object_layer(&mut self, object_id: ObjectId) {
+        self.object_to_layer.remove(&object_id);
+        if let Some(geometry) = self.geometries.get(&object_id) {
+            let rect = geometry.bounding_box();
+            let bbox = creative_geometry::BoundingBox::new(rect.min, rect.max);
+            let geometry_id = geometry.id();
+            let spatial_obj = SpatialObject { id: object_id, bbox, geometry_id, layer_id: None };
+            self.remove_index_entry(object_id);
+            self.spatial_index.insert(spatial_obj);
+        }
+    }
+
+    /// Update cached layer visibility from the layer tree
+    pub fn update_layer_visibility(&mut self, visibility: &HashMap<LayerId, bool>) {
+        self.layer_visibility = visibility.clone();
     }
 
     /// Drop the spatial-index entry for an object using its current envelope
     fn remove_index_entry(&mut self, object_id: ObjectId) {
         if let Some(existing) = self.geometries.get(&object_id) {
             let rect = existing.bounding_box();
+            let layer_id = self.object_to_layer.get(&object_id).copied();
             let probe = SpatialObject {
                 id: object_id,
                 bbox: creative_geometry::BoundingBox::new(rect.min, rect.max),
                 geometry_id: existing.id(),
+                layer_id,
             };
             self.spatial_index.remove(&probe);
         }
@@ -259,9 +317,22 @@ impl Canvas {
         Some(geometry.transform())
     }
     
+    /// Check if an object's layer is visible (returns true if no layer info or layer is visible)
+    fn is_object_layer_visible(&self, object_id: ObjectId) -> bool {
+        if let Some(layer_id) = self.object_to_layer.get(&object_id) {
+            self.layer_visibility.get(layer_id).copied().unwrap_or(true)
+        } else {
+            true // No layer info means visible
+        }
+    }
+    
     pub fn query_rect(&self, rect: Rect) -> Vec<ObjectId> {
         let aabb = rstar::AABB::from_corners([rect.min.x, rect.min.y], [rect.max.x, rect.max.y]);
-        self.spatial_index.locate_in_envelope_intersecting(aabb).map(|obj| obj.id).collect()
+        self.spatial_index
+            .locate_in_envelope_intersecting(aabb)
+            .filter(|obj| self.is_object_layer_visible(obj.id))
+            .map(|obj| obj.id)
+            .collect()
     }
     
     pub fn query_point(&self, point: Point2, tolerance: f64) -> Vec<ObjectId> {

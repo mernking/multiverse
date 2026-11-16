@@ -61,6 +61,10 @@ impl LayerThumb<'_> {
             return;
         };
 
+        // Check effective visibility (considers parent hierarchy)
+        let is_visible = doc_state.layer_tree.is_layer_visible(self.layer_id);
+        let opacity = if is_visible { 1.0 } else { 0.4 };
+
         let geometries: Vec<&EngineGeometry> = layer
             .object_ids
             .iter()
@@ -106,10 +110,12 @@ impl LayerThumb<'_> {
                 EngineGeometry::Path(path) => {
                     let iced_path = path_to_thumb(&path.segments, to_thumb);
                     if let Some(stroke) = &path.stroke {
+                        let mut color = theme::to_iced(stroke.color);
+                        color.a *= opacity;
                         frame.stroke(
                             &iced_path,
                             Stroke::default()
-                                .with_color(theme::to_iced(stroke.color))
+                                .with_color(color)
                                 .with_width((stroke.width * scale).clamp(1.0, 6.0))
                                 .with_line_cap(LineCap::Round),
                         );
@@ -130,6 +136,8 @@ impl LayerThumb<'_> {
                         .unwrap_or_else(|| theme::to_iced(shape.fill.unwrap_or(
                             creative_domain::Color { r: 0.3, g: 0.3, b: 0.3, a: 1.0 },
                         )));
+                    let mut color = color;
+                    color.a *= opacity;
                     frame.stroke(
                         &Path::rectangle(
                             iced::Point::new(rect.x, rect.y),
@@ -139,7 +147,8 @@ impl LayerThumb<'_> {
                     );
                 }
                 EngineGeometry::Image(image) => {
-                    // Draw imported image thumbnail
+                    // Draw imported image thumbnail - note: draw_image doesn't support opacity directly
+                    // For now we draw it anyway; could overlay a semi-transparent rect for dimming
                     if let Some(entry) = self.state.image_handles.get(&image.image_id) {
                         let rect_min = to_thumb(Point2::new(image.rect.min.x, image.rect.min.y));
                         let rect_max = to_thumb(Point2::new(image.rect.max.x, image.rect.max.y));
@@ -148,6 +157,14 @@ impl LayerThumb<'_> {
                             iced::Size::new((rect_max.x - rect_min.x).abs(), (rect_max.y - rect_min.y).abs()),
                         );
                         frame.draw_image(rect, &entry.handle);
+                        // Overlay dimming if layer is hidden
+                        if !is_visible {
+                            frame.fill_rectangle(
+                                iced::Point::new(rect.x, rect.y),
+                                iced::Size::new(rect.width, rect.height),
+                                iced::Color { r: 1.0, g: 1.0, b: 1.0, a: 0.6 },
+                            );
+                        }
                     }
                 }
                 _ => {}

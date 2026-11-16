@@ -142,6 +142,16 @@ impl LayerTree {
         self.layers.get(&id).map(|n| &n.layer)
     }
 
+    /// Get effective visibility for a layer (considering parent hierarchy)
+    pub fn is_layer_visible(&self, id: LayerId) -> bool {
+        self.layers.get(&id).map(|n| n.effectively_visible).unwrap_or(false)
+    }
+
+    /// Get effective locked state for a layer (considering parent hierarchy)
+    pub fn is_layer_locked(&self, id: LayerId) -> bool {
+        self.layers.get(&id).map(|n| n.effectively_locked).unwrap_or(false)
+    }
+
     /// Get mutable layer by ID
     pub fn get_layer_mut(&mut self, id: LayerId) -> Option<&mut Layer> {
         self.layers.get_mut(&id).map(|n| &mut n.layer)
