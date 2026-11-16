@@ -353,6 +353,23 @@ impl CanvasView<'_> {
                     ..canvas::Text::default()
                 });
             }
+            EngineGeometry::Image(image) => {
+                // Imported images are decoded on the desktop side and
+                // cached by their engine image id
+                if let Some(entry) = self.state.image_handles.get(&image.image_id) {
+                    let min = to_screen(canvas, viewport, image.rect.min);
+                    let max = to_screen(canvas, viewport, image.rect.max);
+                    let origin = Point::new(min.x.min(max.x), min.y.min(max.y));
+                    let size = iced::Size::new(
+                        (max.x - min.x).abs(),
+                        (max.y - min.y).abs(),
+                    );
+                    frame.draw_image(
+                        Rectangle { x: origin.x, y: origin.y, width: size.width, height: size.height },
+                        &entry.handle,
+                    );
+                }
+            }
             _ => {}
         }
 

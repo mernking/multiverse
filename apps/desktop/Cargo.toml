@@ -12,5 +12,14 @@ creative-domain = { path = "../../crates/domain" }
 creative-geometry = { path = "../../crates/geometry" }
 creative-input = { path = "../../crates/input" }
 iced = { workspace = true }
+iced_widget = { version = "0.14" }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+
+# Media decoding for import
+image = { workspace = true }
+
+# Media import (native file dialog, video first frames)
+rfd = "0.15"
+ffmpeg-sidecar = "2"
+uuid = { workspace = true }

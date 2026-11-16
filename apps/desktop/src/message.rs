@@ -3,6 +3,8 @@
 use creative_canvas::Tool;
 use creative_domain::{Color, LayerId, Point2};
 
+use std::sync::Arc;
+
 /// Pointer interaction forwarded from the canvas widget
 #[derive(Debug, Clone, Copy)]
 pub enum PointerMsg {
@@ -23,7 +25,7 @@ pub enum GizmoMsg {
 }
 
 /// Application message
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum Message {
     Pointer(PointerMsg),
     /// Transform gizmo gesture
@@ -62,6 +64,10 @@ pub enum Message {
     WheelDrag(f32, f32),
     /// Release the tool wheel drag (click = toggle, drag = move)
     WheelRelease,
+    /// Open the media import dialog (images and videos)
+    ImportMedia,
+    /// Processed media ready to place on the canvas
+    MediaReady(Option<Arc<crate::state::MediaPayload>>),
     /// A normalized keyboard event forwarded to the engine
     Key {
         key: creative_input::Key,

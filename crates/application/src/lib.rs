@@ -18,7 +18,7 @@ use creative_domain::DocumentSettings;
 use creative_storage::SelectionState as StorageSelectionState;
 use creative_history::{History, HistoryError};
 use creative_commands::{CommandResult, CommandError, BoxedCommand};
-use creative_geometry::{Geometry, PathGeometry, PathSegment, ShapeGeometry, ShapeType, TextGeometry, BoundingBox, StrokeStyle, smooth_segments};
+use creative_geometry::{Geometry, ImageGeometry, PathGeometry, PathSegment, ShapeGeometry, ShapeType, TextGeometry, BoundingBox, StrokeStyle, smooth_segments};
 use creative_storage::{DocumentStorage, Document as StorageDocument, DocumentObject as StorageObject, StorageError};
 
 use serde::{Deserialize, Serialize};
@@ -1078,6 +1078,40 @@ impl Application {
         let doc_state = self.documents.get(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
         Ok(doc_state.canvas.selection_bounds())
+    }
+
+    /// Import an image: create an ImageGeometry object on the active layer
+    ///
+    /// The pixel data stays with the caller (desktop side); the engine
+    /// only tracks which image (by id) covers which rectangle.
+    pub fn add_image_object(
+        &mut self,
+        document_id: DocumentId,
+        image_id: uuid::Uuid,
+        rect: Rect,
+    ) -> Result<ObjectId, AppError> {
+        let doc_state = self.documents.get_mut(&document_id)
+            .ok_or(AppError::DocumentNotFound(document_id))?;
+
+        let (layer_id, layer_events) = Self::get_active_layer(doc_state)?;
+
+        let object_id = ObjectId::new();
+        let geometry = Geometry::Image(ImageGeometry::new(image_id, rect));
+        doc_state.canvas.add_geometry(object_id, geometry.clone());
+        doc_state.layer_tree.add_object(layer_id, object_id)?;
+        Self::record_edit(
+            doc_state,
+            EditAction::AddObject { object_id, layer_id, geometry },
+        );
+        doc_state.modified = true;
+
+        let mut events = layer_events;
+        events.push(AppEvent::ObjectCreated(document_id, object_id));
+        events.push(AppEvent::DocumentModified(document_id));
+        for event in events {
+            self.emit_event(event);
+        }
+        Ok(object_id)
     }
 
     /// Translate a key event into input for the text tool's draft

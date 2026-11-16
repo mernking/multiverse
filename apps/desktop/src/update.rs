@@ -7,13 +7,20 @@ use creative_input::{
 };
 
 use crate::message::{GizmoMsg, Message, PointerMsg};
-use crate::state::{AppState, GizmoDrag, GizmoMode};
+use crate::state::{AppState, GizmoDrag, GizmoMode, ImageEntry, MediaPayload};
+
+use std::sync::Arc;
 
 /// Update the application state in response to a message
-pub fn update(state: &mut AppState, message: Message) {
+pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
     let Some(document) = state.document else {
-        return;
+        return iced::Task::none();
     };
+
+    // Media import opens a native file dialog in the background
+    if let Message::ImportMedia = message {
+        return open_media_dialog();
+    }
 
     match message {
         Message::Pointer(pointer) => {
@@ -32,6 +39,10 @@ pub fn update(state: &mut AppState, message: Message) {
             let _ = state.engine.resize(document, width as u32, height as u32, 1.0);
         }
         Message::Gizmo(gizmo) => handle_gizmo(state, document, gizmo),
+        Message::ImportMedia => {
+            // Handled above (dialog task); keep the arm exhaustive
+        }
+        Message::MediaReady(payload) => handle_media_ready(state, document, payload),
         Message::Tool(tool) => {
             state.active_tool = tool;
             // Concepts closes the wheel after picking a tool
@@ -107,12 +118,12 @@ pub fn update(state: &mut AppState, message: Message) {
                     Some(start) => start,
                     None => {
                         drag.start = Some((x, y));
-                        return;
+                        return iced::Task::none();
                     }
                 };
                 let (dx, dy) = (x - sx, y - sy);
                 if !drag.moved && dx.hypot(dy) < 6.0 {
-                    return;
+                    return iced::Task::none();
                 }
                 drag.moved = true;
                 // Keep the wheel (and its slots) clear of the top bar
@@ -209,6 +220,8 @@ pub fn update(state: &mut AppState, message: Message) {
             }
         }
     }
+
+    iced::Task::none()
 }
 
 /// Handle a transform-gizmo gesture (press → drag → release)
@@ -325,6 +338,144 @@ pub fn viewport(state: &AppState) -> creative_canvas::Viewport {
         width: state.canvas_size.0 as u32,
         height: state.canvas_size.1 as u32,
         scale_factor: 1.0,
+    }
+}
+
+/// Open a native media file dialog in the background, decode the file and
+/// deliver it back through `Message::MediaReady`
+fn open_media_dialog() -> iced::Task<Message> {
+    iced::Task::perform(
+        async move {
+            let picked = rfd::AsyncFileDialog::new()
+                .add_filter(
+                    "Images & videos",
+                    &[
+                        "png", "jpg", "jpeg", "webp", "gif", "bmp", "tiff",
+                        "mp4", "mov", "avi", "mkv", "webm", "wmv", "m4v",
+                    ],
+                )
+                .pick_file()
+                .await;
+            let Some(file) = picked else {
+                return None;
+            };
+            let path = file.path().to_path_buf();
+            let bytes = file.read().await;
+            process_media(path, bytes).await
+        },
+        Message::MediaReady,
+    )
+}
+
+/// Decode an image or extract a video's first frame into RGBA pixels
+async fn process_media(path: std::path::PathBuf, bytes: Vec<u8>) -> Option<Arc<MediaPayload>> {
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let video_extensions = ["mp4", "mov", "avi", "mkv", "webm", "wmv", "m4v", "flv"];
+    let is_video = video_extensions.contains(&extension.as_str());
+
+    let (width, height, rgba) = if is_video {
+        // Videos are imported as their first frame (ffmpeg binary is
+        // fetched on demand by the sidecar)
+        let frame_path = std::env::temp_dir().join(format!(
+            "creative-frame-{}.png",
+            uuid::Uuid::new_v4()
+        ));
+        let _ = ffmpeg_sidecar::download::auto_download();
+        let extracted = (|| -> Option<(u32, u32, Vec<u8>)> {
+            let mut command = ffmpeg_sidecar::command::FfmpegCommand::new();
+            command
+                .input(&path)
+                .frames(1)
+                .output(&frame_path)
+                .spawn()
+                .ok()?
+                .wait()
+                .ok()?;
+            let frame = std::fs::read(&frame_path).ok()?;
+            let image = image::load_from_memory(&frame).ok()?;
+            let rgba = image.to_rgba8();
+            std::fs::remove_file(&frame_path).ok();
+            Some((rgba.width(), rgba.height(), rgba.into_raw()))
+        })();
+        let Some(result) = extracted else {
+            eprintln!("failed to extract a frame from {path:?}");
+            return None;
+        };
+        result
+    } else {
+        let image = image::load_from_memory(&bytes).ok()?;
+        let rgba = image.to_rgba8();
+        (rgba.width(), rgba.height(), rgba.into_raw())
+    };
+
+    Some(Arc::new(MediaPayload {
+        path: path.to_string_lossy().into_owned().into(),
+        rgba: rgba.into(),
+        width,
+        height,
+        is_video,
+    }))
+}
+
+/// Place imported media on the canvas at the centre of the current view
+fn handle_media_ready(
+    state: &mut AppState,
+    document: creative_domain::DocumentId,
+    payload: Option<Arc<MediaPayload>>,
+) {
+    let Some(payload) = payload else {
+        state.status = String::from("Import cancelled");
+        return;
+    };
+
+    let image_id = uuid::Uuid::new_v4();
+
+    // Fit the media to ~640 px on the longer side (world units)
+    let scale = (640.0 / payload.width.max(payload.height) as f64).min(1.0);
+    let width = payload.width as f64 * scale;
+    let height = payload.height as f64 * scale;
+
+    // Place at the centre of the current view
+    let vp = viewport(state);
+    let rect = {
+        let Some(doc_state) = state.engine.document(document) else {
+            return;
+        };
+        let centre_screen = Point2::new(vp.width as f64 / 2.0, vp.height as f64 / 2.0);
+        let centre_world = doc_state.canvas.screen_to_world(centre_screen, vp);
+        creative_domain::Rect::new(
+            Point2::new(centre_world.x - width / 2.0, centre_world.y - height / 2.0),
+            Point2::new(centre_world.x + width / 2.0, centre_world.y + height / 2.0),
+        )
+    };
+
+    match state.engine.add_image_object(document, image_id, rect) {
+        Ok(_) => {
+            let handle = iced::widget::image::Handle::from_rgba(
+                payload.width,
+                payload.height,
+                payload.rgba.to_vec(),
+            );
+            state.image_handles.insert(
+                image_id,
+                ImageEntry {
+                    handle,
+                    width: payload.width,
+                    height: payload.height,
+                },
+            );
+            state.status = if payload.is_video {
+                String::from("Video imported (first frame)")
+            } else {
+                String::from("Image imported")
+            };
+        }
+        Err(e) => state.status = format!("Import failed: {e}"),
     }
 }
 

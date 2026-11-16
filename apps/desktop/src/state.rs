@@ -1,5 +1,7 @@
 //! Application state for the Creative Engine desktop shell.
 
+use std::sync::Arc;
+
 use creative_application::{AppConfig, Application};
 use creative_canvas::Tool;
 use creative_domain::{Color, DocumentId, LayerId};
@@ -33,6 +35,8 @@ pub struct AppState {
     pub wheel_drag: Option<WheelDrag>,
     /// In-progress transform-gizmo drag (move/scale/rotate)
     pub gizmo_drag: Option<GizmoDrag>,
+    /// Imported images decoded for rendering, keyed by engine image id
+    pub image_handles: std::collections::HashMap<uuid::Uuid, ImageEntry>,
     /// Current tool wheel page (0 = drawing, 1 = shapes/navigation)
     pub wheel_page: usize,
     /// Layer the user selected in the layers panel
@@ -41,6 +45,30 @@ pub struct AppState {
     pub canvas_size: (f32, f32),
     /// Last status message shown in the title bar
     pub status: String,
+}
+
+/// Imported media, ready to place on the canvas (decoded RGBA pixels)
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct MediaPayload {
+    /// Where the media came from (displayed in the status bar)
+    pub path: Arc<str>,
+    /// Decoded RGBA8 pixels
+    pub rgba: Arc<[u8]>,
+    pub width: u32,
+    pub height: u32,
+    /// True when the media came from a video (a first frame was extracted)
+    pub is_video: bool,
+}
+
+/// A cached imported image, keyed by its engine image id
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct ImageEntry {
+    /// Decoded pixels for iced's image renderer
+    pub handle: iced::widget::image::Handle,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// Drag state for moving the tool wheel around the workspace
@@ -136,6 +164,7 @@ impl AppState {
             wheel_pos: (64.0, 150.0),
             wheel_drag: None,
             gizmo_drag: None,
+            image_handles: std::collections::HashMap::new(),
             wheel_page: 0,
             active_layer: None,
             canvas_size: (1280.0, 800.0),

@@ -72,7 +72,7 @@ resvg = { version = "0.40", features = ["system-fonts", "text"] }
 tiny-skia = "0.8"
 
 # UI
-iced = { version = "0.14", features = ["wgpu", "canvas", "svg"] }
+iced = { version = "0.14", features = ["wgpu", "canvas", "svg", "image"] }
 cosmic-text = "0.11"
 
 # GPU Rendering

@@ -51,6 +51,7 @@ fn top_bar(state: &AppState) -> Element<'_, Message> {
 
     let right = row![
         grid_button(grid_on),
+        icon_button("image-plus", Message::ImportMedia, false),
         icon_button("undo", Message::Undo, false),
         icon_button("redo", Message::Redo, false),
         icon_button("save", Message::Save, false),
@@ -172,7 +173,7 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
 
             let slot = round_icon_button(
                 *icon_name,
-                *message,
+                message.clone(),
                 SLOT_SIZE,
                 theme::wheel_slot_style(is_active),
             );
