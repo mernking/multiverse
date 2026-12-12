@@ -218,6 +218,8 @@ impl Geometry {
                         other => other,
                     })
                     .collect();
+                // Reset transform to identity after baking
+                g.transform = creative_domain::Transform2D::IDENTITY;
             }
             Geometry::Shape(g) => {
                 if t.is_axis_aligned() {
@@ -244,11 +246,13 @@ impl Geometry {
                     path.segments.push(PathSegment::ClosePath);
                     *self = Geometry::Path(path);
                 }
+                // Reset transform to identity after baking (for Shape case too, when converted to Path)
             }
             Geometry::Text(g) => {
                 g.position = t.transform_point(g.position);
                 let scale = t.average_scale();
                 g.font_size *= scale as f32;
+                g.transform = creative_domain::Transform2D::IDENTITY;
             }
             Geometry::Image(g) => {
                 let a = t.transform_point(g.rect.min);
@@ -257,6 +261,7 @@ impl Geometry {
                     creative_domain::Point2::new(a.x.min(b.x), a.y.min(b.y)),
                     creative_domain::Point2::new(a.x.max(b.x), a.y.max(b.y)),
                 );
+                g.transform = creative_domain::Transform2D::IDENTITY;
             }
             Geometry::Group(_) => {
                 // Groups reference children by id; nothing to bake here

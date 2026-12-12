@@ -23,6 +23,8 @@ pub struct AppState {
     pub brush_size: f32,
     /// Active brush colour
     pub brush_color: Color,
+    /// Active brush opacity (0.0 to 1.0)
+    pub brush_opacity: f32,
     /// Whether the layers panel is open
     pub layers_panel_open: bool,
     /// Whether the Copic palette panel is open
@@ -31,6 +33,8 @@ pub struct AppState {
     pub wheel_open: bool,
     /// Screen position of the tool wheel centre
     pub wheel_pos: (f32, f32),
+    /// Screen position of the color swatch
+    pub color_pos: (f32, f32),
     /// In-progress wheel drag (press → move → release)
     pub wheel_drag: Option<WheelDrag>,
     /// In-progress transform-gizmo drag (move/scale/rotate)
@@ -41,8 +45,18 @@ pub struct AppState {
     pub image_handles: std::collections::HashMap<uuid::Uuid, ImageEntry>,
     /// Current tool wheel page (0 = drawing, 1 = shapes/navigation)
     pub wheel_page: usize,
-    /// Layer the user selected in the layers panel
+    /// Layer the user selected in the layers panel (primary selection)
     pub active_layer: Option<LayerId>,
+    /// Multiple selected layers (for batch operations)
+    pub selected_layers: std::collections::HashSet<LayerId>,
+    /// Layer search filter text
+    pub layer_search_filter: String,
+    /// Layer visibility filter
+    pub layer_visibility_filter: crate::message::LayerVisibilityFilter,
+    /// Layer panel width (for resizing)
+    pub layer_panel_width: f32,
+    /// Whether layer panel is collapsed
+    pub layer_panel_collapsed: bool,
     /// Size of the canvas area in logical pixels
     pub canvas_size: (f32, f32),
     /// Last status message shown in the title bar
@@ -164,6 +178,11 @@ impl AppState {
             .and_then(|id| doc_state.brush_engine.get_preset(id))
             .map(|preset| preset.color)
             .unwrap_or(Color::BLACK);
+        let brush_opacity = doc_state
+            .active_brush
+            .and_then(|id| doc_state.brush_engine.get_preset(id))
+            .map(|preset| preset.opacity)
+            .unwrap_or(1.0);
 
         Self {
             engine,
@@ -171,16 +190,23 @@ impl AppState {
             active_tool,
             brush_size,
             brush_color,
+            brush_opacity,
             layers_panel_open: true,
             palette_open: false,
             wheel_open: false,
             wheel_pos: (64.0, 150.0),
+            color_pos: (16.0, 100.0),
             wheel_drag: None,
             gizmo_drag: None,
             color_drag: None,
             image_handles: std::collections::HashMap::new(),
             wheel_page: 0,
             active_layer: None,
+            selected_layers: std::collections::HashSet::new(),
+            layer_search_filter: String::new(),
+            layer_visibility_filter: crate::message::LayerVisibilityFilter::All,
+            layer_panel_width: 300.0,
+            layer_panel_collapsed: false,
             canvas_size: (1280.0, 800.0),
             status: String::from("Ready"),
         }

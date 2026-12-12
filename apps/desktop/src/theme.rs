@@ -126,3 +126,59 @@ pub fn to_iced(color: creative_domain::Color) -> Color {
         a: color.a,
     }
 }
+
+/// Panel header style
+pub fn panel_header_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgba(0.95, 0.93, 0.88, 0.95))),
+        border: Border {
+            color: PANEL_BORDER,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        text_color: Some(TEXT),
+        shadow: iced::Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.05),
+            offset: iced::Vector::new(0.0, 1.0),
+            blur_radius: 4.0,
+        },
+        snap: false,
+    }
+}
+
+/// Panel section style (for selected properties)
+pub fn panel_section_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgba(0.93, 0.90, 0.85, 0.9))),
+        border: Border {
+            color: PANEL_BORDER,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        text_color: Some(TEXT),
+        shadow: Default::default(),
+        snap: false,
+    }
+}
+
+/// Panel footer style (for bottom toolbar)
+pub fn panel_footer_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgba(0.95, 0.93, 0.88, 0.95))),
+        border: Border {
+            color: PANEL_BORDER,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        text_color: Some(TEXT),
+        shadow: iced::Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.05),
+            offset: iced::Vector::new(0.0, -1.0),
+            blur_radius: 4.0,
+        },
+        snap: false,
+    }
+}
+
+/// Error color for destructive actions
+pub const ERROR: Color = Color::from_rgb8(0xE0, 0x3E, 0x3E);

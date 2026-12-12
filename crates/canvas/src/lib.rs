@@ -513,7 +513,7 @@ impl Canvas {
     }
 
     /// Sample the stroke/fill colour of the object under a screen point
-    /// (eyedropper). Returns `None` when nothing is hit.
+    /// (eyedropper). Returns `None` when nothing is hit or the object has no colour.
     pub fn pick_color_at(&self, screen_point: Point2, viewport: Viewport) -> Option<Color> {
         let id = self.hit_test(screen_point, viewport)?;
         let geometry = self.geometries.get(&id)?;
@@ -525,7 +525,13 @@ impl Canvas {
                 shape.stroke.as_ref().map(|s| s.color).or(shape.fill)
             }
             creative_geometry::Geometry::Text(text) => text.fill,
-            _ => None,
+            creative_geometry::Geometry::Image(_image) => {
+                // TODO: Sample from actual image pixels when needed.
+                // For now, imported images don't have a single "color" to pick.
+                // The eyedropper will work on vector strokes/shapes drawn on top of images.
+                None
+            }
+            creative_geometry::Geometry::Group(_) => None,
         }
     }
 

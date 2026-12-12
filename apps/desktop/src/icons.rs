@@ -37,7 +37,8 @@ icons! {
     "zoom-in", "zoom-out", "rotate-ccw", "maximize", "save",
     "undo", "redo", "plus", "minus", "layers", "eye", "eye-off",
     "grid-3x3", "chevron-left", "chevron-right", "trash", "x", "list-plus",
-    "image-plus",
+    "image-plus", "folder-plus", "menu", "search", "copy", "merge",
+    "ellipsis-vertical", "lock", "lock-open", "chevron-down",
 }
 
 /// Registry cache

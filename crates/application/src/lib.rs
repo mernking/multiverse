@@ -1492,6 +1492,19 @@ impl Application {
         Ok(())
     }
 
+    /// Update the opacity of the active brush
+    pub fn set_brush_opacity(&mut self, document_id: DocumentId, opacity: f32) -> Result<(), AppError> {
+        let doc_state = self.documents.get_mut(&document_id)
+            .ok_or(AppError::DocumentNotFound(document_id))?;
+
+        if let Some(brush_id) = doc_state.active_brush {
+            if let Some(preset) = doc_state.brush_engine.get_preset_mut(brush_id) {
+                preset.opacity = opacity.clamp(0.0, 1.0);
+            }
+        }
+        Ok(())
+    }
+
     /// Get list of available brushes
     pub fn list_brushes(&self, document_id: DocumentId) -> Result<Vec<&BrushPreset>, AppError> {
         let doc_state = self.documents.get(&document_id)

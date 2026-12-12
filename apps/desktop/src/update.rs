@@ -57,6 +57,10 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
             state.brush_size = size;
             let _ = state.engine.set_brush_size(document, size);
         }
+        Message::BrushOpacity(opacity) => {
+            state.brush_opacity = opacity.clamp(0.0, 1.0);
+            let _ = state.engine.set_brush_opacity(document, state.brush_opacity);
+        }
         Message::Undo => {
             if let Err(e) = state.engine.undo(document) {
                 state.status = format!("Undo: {e}");
@@ -145,9 +149,16 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
         Message::ColorPress => {
             state.color_drag = Some(crate::state::ColorDrag {
                 start: None,
-                origin: state.color_drag.as_ref().map(|d| d.origin).unwrap_or((16.0, 100.0)),
+                origin: state.color_pos,
                 moved: false,
             });
+        }
+        Message::PickColor => {
+            // Open native OS color picker
+            if let Some(color) = pick_native_color() {
+                state.brush_color = color;
+                let _ = state.engine.set_brush_color(document, color);
+            }
         }
         Message::ColorDrag(x, y) => {
             if let Some(drag) = &mut state.color_drag {
@@ -173,7 +184,9 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
                 let max_cy = state.canvas_size.1 - 56.0;
                 let cx = cx.min(max_cx);
                 let cy = cy.min(max_cy);
-                state.color_drag.as_mut().unwrap().origin = (cx, cy);
+                // Update color_pos directly (like wheel_pos) instead of drag.origin
+                // to avoid compounding/acceleration
+                state.color_pos = (cx, cy);
             }
         }
         Message::ColorRelease => {
@@ -181,6 +194,9 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
                 if !drag.moved {
                     // A plain click on the swatch toggles the palette
                     state.palette_open = !state.palette_open;
+                } else {
+                    // Save the final drag position as the new persistent position
+                    state.color_pos = drag.origin;
                 }
             }
         }
@@ -194,6 +210,97 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
                 let _ = doc_state
                     .layer_tree
                     .set_visibility(layer_id, !visible);
+            }
+        }
+        Message::SetLayerOpacity(layer_id, opacity) => {
+            if let Some(doc_state) = state.engine.document_mut(document) {
+                let _ = doc_state.layer_tree.set_opacity(layer_id, opacity.clamp(0.0, 1.0));
+            }
+        }
+        Message::SetLayerLocked(layer_id) => {
+            if let Some(doc_state) = state.engine.document_mut(document) {
+                let current_locked = doc_state
+                    .layer_tree
+                    .get_layer(layer_id)
+                    .map(|layer| layer.locked)
+                    .unwrap_or(false);
+                let _ = doc_state.layer_tree.set_locked(layer_id, !current_locked);
+            }
+        }
+        Message::SetLayerBlendMode(layer_id, blend_mode) => {
+            if let Some(doc_state) = state.engine.document_mut(document) {
+                let _ = doc_state.layer_tree.set_blend_mode(layer_id, blend_mode);
+            }
+        }
+        Message::RenameLayer(layer_id, new_name) => {
+            if let Some(doc_state) = state.engine.document_mut(document) {
+                let _ = doc_state.layer_tree.rename_layer(layer_id, new_name);
+            }
+        }
+        Message::DeleteLayer(layer_id) => {
+            if let Some(doc_state) = state.engine.document_mut(document) {
+                let _ = doc_state.layer_tree.delete_layer(layer_id);
+            }
+        }
+        Message::DuplicateLayer(layer_id) => {
+            if let Some(doc_state) = state.engine.document_mut(document) {
+                let _ = doc_state.layer_tree.duplicate_layer(layer_id);
+            }
+        }
+        Message::MergeLayerDown(layer_id) => {
+            if let Some(doc_state) = state.engine.document_mut(document) {
+                let _ = doc_state.layer_tree.merge_down(layer_id);
+            }
+        }
+        Message::FlattenVisibleLayers => {
+            if let Some(doc_state) = state.engine.document_mut(document) {
+                let _ = doc_state.layer_tree.flatten_visible("Flattened");
+            }
+        }
+        Message::AddLayerGroup => {
+            if let Some(doc_state) = state.engine.document_mut(document) {
+                let root = doc_state.layer_tree.root_id();
+                let _ = doc_state.layer_tree.create_group(root, "New Group", None);
+            }
+        }
+        Message::MoveLayer(layer_id, new_parent) => {
+            if let Some(doc_state) = state.engine.document_mut(document) {
+                let _ = doc_state.layer_tree.move_layer(layer_id, new_parent);
+            }
+        }
+        Message::ReorderLayer(layer_id, new_index) => {
+            if let Some(doc_state) = state.engine.document_mut(document) {
+                let _ = doc_state.layer_tree.reorder_layer(layer_id, new_index);
+            }
+        }
+        Message::SetGroupExpanded(layer_id, expanded) => {
+            if let Some(doc_state) = state.engine.document_mut(document) {
+                let _ = doc_state.layer_tree.set_group_expanded(layer_id, expanded);
+            }
+        }
+        Message::SetLayerSearchFilter(filter) => {
+            state.layer_search_filter = filter;
+        }
+        Message::SetLayerVisibilityFilter(filter) => {
+            state.layer_visibility_filter = filter;
+        }
+        Message::ToggleLayerSelection(layer_id) => {
+            if state.selected_layers.contains(&layer_id) {
+                state.selected_layers.remove(&layer_id);
+            } else {
+                state.selected_layers.insert(layer_id);
+            }
+        }
+        Message::ClearLayerSelection => {
+            state.selected_layers.clear();
+        }
+        Message::SelectAllLayers => {
+            if let Some(doc_state) = state.engine.document(document) {
+                for layer in doc_state.layer_tree.all_layers() {
+                    if layer.id != doc_state.layer_tree.root_id() {
+                        state.selected_layers.insert(layer.id);
+                    }
+                }
             }
         }
         Message::AddLayer => {
@@ -340,7 +447,7 @@ fn handle_gizmo(state: &mut AppState, document: creative_domain::DocumentId, giz
     }
 }
 
-/// Mirror the engine's active brush colour/size into the UI state (the
+/// Mirror the engine's active brush colour/size/opacity into the UI state (the
 /// eyedropper changes them inside the engine)
 fn sync_brush(state: &mut AppState, document: creative_domain::DocumentId) {
     let Some(doc_state) = state.engine.document(document) else {
@@ -354,6 +461,7 @@ fn sync_brush(state: &mut AppState, document: creative_domain::DocumentId) {
     };
     state.brush_color = preset.color;
     state.brush_size = preset.base_size;
+    state.brush_opacity = preset.opacity;
 }
 
 /// Keep the engine renderer viewport in sync with the canvas widget size
@@ -573,4 +681,133 @@ fn pointer_event(msg: PointerMsg) -> PointerEvent {
         is_coalesced: false,
         predicted_points: Vec::new(),
     }
+}
+
+/// Open native OS color picker and return selected color
+/// Uses zenity on Linux, osascript on macOS, and PowerShell on Windows
+fn pick_native_color() -> Option<creative_domain::Color> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::Command;
+        // Try zenity first (GNOME)
+        let output = Command::new("zenity")
+            .args(["--color-selection", "--show-palette"])
+            .output()
+            .ok()?;
+        if output.status.success() {
+            let color_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if let Some(color) = parse_zenity_color(&color_str) {
+                return Some(color);
+            }
+        }
+        // Try kdialog (KDE)
+        let output = Command::new("kdialog")
+            .args(["--getcolor"])
+            .output()
+            .ok()?;
+        if output.status.success() {
+            let color_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if let Some(color) = parse_kdialog_color(&color_str) {
+                return Some(color);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+        // Use osascript to open macOS color picker
+        let script = r#"
+            tell application "System Events"
+                set chosenColor to choose color
+                if chosenColor is not false then
+                    return chosenColor as string
+                end if
+            end tell
+        "#;
+        let output = Command::new("osascript")
+            .args(["-e", script])
+            .output()
+            .ok()?;
+        if output.status.success() {
+            let color_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if let Some(color) = parse_macos_color(&color_str) {
+                return Some(color);
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::process::Command;
+        // Use PowerShell to open Windows color picker
+        let script = r#"
+            Add-Type -AssemblyName System.Windows.Forms
+            $dialog = New-Object System.Windows.Forms.ColorDialog
+            $dialog.FullOpen = $true
+            $dialog.AnyColor = $true
+            if ($dialog.ShowDialog() -eq 'OK') {
+                Write-Output "$($dialog.Color.R),$($dialog.Color.G),$($dialog.Color.B)"
+            }
+        "#;
+        let output = Command::new("powershell")
+            .args(["-Command", script])
+            .output()
+            .ok()?;
+        if output.status.success() {
+            let color_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if let Some(color) = parse_windows_color(&color_str) {
+                return Some(color);
+            }
+        }
+    }
+    None
+}
+
+/// Parse zenity color output (format: "rgb(r,g,b)" or "#rrggbb")
+fn parse_zenity_color(s: &str) -> Option<creative_domain::Color> {
+    let s = s.trim();
+    if s.starts_with("rgb(") && s.ends_with(")") {
+        let nums: Vec<f32> = s[4..s.len()-1].split(',').filter_map(|n| n.trim().parse().ok()).collect();
+        if nums.len() == 3 {
+            return Some(creative_domain::Color::new(nums[0]/255.0, nums[1]/255.0, nums[2]/255.0, 1.0));
+        }
+    }
+    if s.starts_with("#") && s.len() == 7 {
+        let r = u8::from_str_radix(&s[1..3], 16).ok()?;
+        let g = u8::from_str_radix(&s[3..5], 16).ok()?;
+        let b = u8::from_str_radix(&s[5..7], 16).ok()?;
+        return Some(creative_domain::Color::new(r as f32/255.0, g as f32/255.0, b as f32/255.0, 1.0));
+    }
+    None
+}
+
+/// Parse kdialog color output (format: "#rrggbb")
+fn parse_kdialog_color(s: &str) -> Option<creative_domain::Color> {
+    let s = s.trim();
+    if s.starts_with("#") && s.len() == 7 {
+        let r = u8::from_str_radix(&s[1..3], 16).ok()?;
+        let g = u8::from_str_radix(&s[3..5], 16).ok()?;
+        let b = u8::from_str_radix(&s[5..7], 16).ok()?;
+        return Some(creative_domain::Color::new(r as f32/255.0, g as f32/255.0, b as f32/255.0, 1.0));
+    }
+    None
+}
+
+/// Parse macOS color output (format: "r g b" where each is 0-65535)
+fn parse_macos_color(s: &str) -> Option<creative_domain::Color> {
+    let parts: Vec<f32> = s.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+    if parts.len() == 3 {
+        return Some(creative_domain::Color::new(
+            parts[0]/65535.0, parts[1]/65535.0, parts[2]/65535.0, 1.0
+        ));
+    }
+    None
+}
+
+/// Parse Windows PowerShell color output (format: "r,g,b" where each is 0-255)
+fn parse_windows_color(s: &str) -> Option<creative_domain::Color> {
+    let parts: Vec<f32> = s.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+    if parts.len() == 3 {
+        return Some(creative_domain::Color::new(parts[0]/255.0, parts[1]/255.0, parts[2]/255.0, 1.0));
+    }
+    None
 }

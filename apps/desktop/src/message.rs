@@ -5,6 +5,21 @@ use creative_domain::{Color, LayerId, Point2};
 
 use std::sync::Arc;
 
+/// Layer visibility filter for the layer panel
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LayerVisibilityFilter {
+    #[default]
+    All,
+    Visible,
+    Hidden,
+    Locked,
+    Unlocked,
+    Groups,
+    Drawing,
+    Image,
+    Text,
+}
+
 /// Pointer interaction forwarded from the canvas widget
 #[derive(Debug, Clone, Copy)]
 pub enum PointerMsg {
@@ -40,6 +55,8 @@ pub enum Message {
     Color(Color),
     /// Change the active brush size
     BrushSize(f32),
+    /// Change the active brush opacity (0.0 to 1.0)
+    BrushOpacity(f32),
     Undo,
     Redo,
     Save,
@@ -52,10 +69,45 @@ pub enum Message {
     /// Select the layer new content is added to
     SelectLayer(LayerId),
     AddLayer,
+    /// Set layer opacity (0.0 to 1.0)
+    SetLayerOpacity(LayerId, f32),
+    /// Toggle layer lock state
+    SetLayerLocked(LayerId),
+    /// Set layer blend mode
+    SetLayerBlendMode(LayerId, creative_domain::BlendMode),
+    /// Rename layer
+    RenameLayer(LayerId, String),
+    /// Delete layer
+    DeleteLayer(LayerId),
+    /// Duplicate layer
+    DuplicateLayer(LayerId),
+    /// Merge layer down
+    MergeLayerDown(LayerId),
+    /// Flatten visible layers
+    FlattenVisibleLayers,
+    /// Add layer group
+    AddLayerGroup,
+    /// Move layer to new parent (for drag-drop hierarchy)
+    MoveLayer(LayerId, LayerId),
+    /// Reorder layer within parent (change z-index)
+    ReorderLayer(LayerId, usize),
+    /// Set group expanded state
+    SetGroupExpanded(LayerId, bool),
+    /// Set layer search filter
+    SetLayerSearchFilter(String),
+    /// Set layer visibility filter
+    SetLayerVisibilityFilter(LayerVisibilityFilter),
+    /// Select multiple layers
+    ToggleLayerSelection(LayerId),
+    ClearLayerSelection,
+    /// Select all layers
+    SelectAllLayers,
     /// Show or hide the canvas grid
     ToggleGrid,
     /// Open or close the Copic colour palette panel
     TogglePalette,
+    /// Open OS native color picker
+    PickColor,
     /// Switch the tool wheel page (0 = drawing tools, 1 = shape/nav tools)
     WheelPage(usize),
     /// Press on the tool wheel hub (may start a drag or toggle)
