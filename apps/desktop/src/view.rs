@@ -14,12 +14,74 @@ use crate::state::AppState;
 use crate::theme;
 use creative_domain::{BlendMode, LayerId};
 
+/// Splash intro: the app icon spinning a full turn (ease-out) in the
+/// transparent frameless window, scaling up slightly as it settles.
+fn splash_view(state: &AppState) -> Element<'_, Message> {
+    use iced::widget::canvas::{Canvas, Frame, Geometry, Program};
+    use iced::{mouse, Radians, Rectangle, Renderer, Vector};
+
+    struct Splash {
+        angle: f32,
+        icon_size: f32,
+        handle: iced::widget::image::Handle,
+    }
+
+    impl<Message> Program<Message> for Splash {
+        type State = ();
+
+        fn draw(
+            &self,
+            _state: &Self::State,
+            renderer: &Renderer,
+            _theme: &iced::Theme,
+            bounds: Rectangle,
+            _cursor: mouse::Cursor,
+        ) -> Vec<Geometry> {
+            let mut frame = Frame::new(renderer, bounds.size());
+            let center = bounds.center();
+            let half = self.icon_size / 2.0;
+            frame.with_save(|frame| {
+                frame.translate(Vector::new(center.x, center.y));
+                frame.rotate(Radians(self.angle));
+                frame.draw_image(
+                    Rectangle {
+                        x: -half,
+                        y: -half,
+                        width: self.icon_size,
+                        height: self.icon_size,
+                    },
+                    &self.handle,
+                );
+            });
+            vec![frame.into_geometry()]
+        }
+    }
+
+    let progress = state.splash.unwrap_or(1.0);
+    let eased = crate::radial::ease_out_cubic(progress);
+    let angle = eased * std::f32::consts::TAU;
+    let icon_size = 150.0 + 45.0 * eased;
+    Canvas::new(Splash {
+        angle,
+        icon_size,
+        handle: crate::state::app_icon_handle(),
+    })
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
 /// The whole workspace.
 ///
 /// The top bar is added last so it always paints on top: floating panels
 /// can never hide it. Tool wheel and color swatch are rendered above the
 /// layers panel so they remain accessible when the panel is open.
 pub fn view(state: &AppState) -> Element<'_, Message> {
+    // Splash intro: rotating app icon in the frameless transparent
+    // window, until the handover to the main window completes.
+    if state.splash.is_some() {
+        return splash_view(state);
+    }
     // No toolbar: every top-bar command lives in the radial wheel now.
     // A slim status pill (bottom-left) keeps doc name / zoom / status visible.
     let mut layers = vec![
@@ -27,13 +89,9 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         layers_panel(state),  // Bottom-most floating panel
         copic_palette(state), // Palette above layers panel
         tool_wheel(state),    // Radial wheel (with leaf panels) above palette
-        color_swatch(state),  // Color swatch on top
         status_pill(state),   // Status always on top
     ];
     if let Some(overlay) = wheel_drag_overlay(state) {
-        layers.push(overlay);
-    }
-    if let Some(overlay) = color_drag_overlay(state) {
         layers.push(overlay);
     }
     if let Some(overlay) = palette_drag_overlay(state) {
@@ -174,7 +232,10 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
     )
     .on_press(Message::WheelPress)
     .on_move(|point| Message::WheelDrag(point.x, point.y))
-    .on_release(Message::WheelRelease);
+    .on_release(Message::WheelRelease)
+    // Returning the pointer to the centre flips back to root (and
+    // dismisses leaf panels) — no click needed.
+    .on_enter(Message::WheelHome);
 
     pins.push(
         pin(hub)
@@ -188,7 +249,8 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
         let count = slots.len();
         for (index, slot) in slots.iter().enumerate() {
             let progress = crate::radial::slot_progress(state.wheel_anim, index, count);
-            let angle = -90.0_f32 + 45.0 * index as f32;
+            let step = 360.0 / count.max(1) as f32;
+            let angle = -90.0_f32 + step * index as f32;
             // Slots swirl slightly into place as they bloom outward.
             let rad = (angle - 35.0 * (1.0 - progress)).to_radians();
             let sx = cx + RADIUS * progress * rad.cos();
@@ -223,6 +285,31 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
                     .into(),
             );
 
+            // Colour wedge carries a dot of the active colour (the merged
+            // swatch: MorningDAW's Color wedge has the same indicator).
+            if matches!(
+                slot.action,
+                crate::radial::SlotAction::Leaf(crate::message::WheelLeaf::Color)
+            ) {
+                let dot =
+                    container(space::horizontal().width(11.0).height(11.0)).style(move |_theme| {
+                        iced::widget::container::Style {
+                            background: Some(iced::Background::Color(theme::to_iced(
+                                state.brush_color,
+                            ))),
+                            border: iced::Border {
+                                color: Color::WHITE,
+                                width: 1.5,
+                                radius: 6.0.into(),
+                            },
+                            text_color: None,
+                            shadow: Default::default(),
+                            snap: false,
+                        }
+                    });
+                pins.push(pin(opaque(dot)).x(sx + 9.0).y(sy - 16.0).into());
+            }
+
             // Hovered slot label, floating just outside its wedge.
             if hovered && progress > 0.9 {
                 let label_x = (sx + (RADIUS + 30.0) * rad.cos() - 34.0)
@@ -236,21 +323,51 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
             }
         }
 
-        // Leaf panels spread beside the wheel (no flip for these).
+        // Leaf panels spread beside *their own slot* (outward from the
+        // wedge, like MorningDAW's colour fan), so the pointer travels
+        // straight from the slot onto the panel without crossing other
+        // slots — a fixed right-of-wheel panel was unreachable from
+        // left-side slots because crossing a slot dismissed it.
         if let Some(leaf) = state.wheel_leaf {
             let (panel, panel_w, panel_h) = match leaf {
-                crate::message::WheelLeaf::Color => (color_fan_panel(state), 232.0, 252.0),
-                crate::message::WheelLeaf::Brush => (brush_settings_panel(state), 232.0, 196.0),
+                crate::message::WheelLeaf::Color => (color_fan_panel(state), 232.0, 224.0),
+                crate::message::WheelLeaf::Brush => (brush_settings_panel(state), 232.0, 224.0),
             };
-            let preferred_x = cx + RADIUS + 34.0;
-            let desired_x = if preferred_x + panel_w > state.canvas_size.0 - 8.0 {
-                cx - RADIUS - panel_w - 34.0
-            } else {
-                preferred_x
+            // Locate this leaf's slot and spread outward from it.
+            let (desired_x, desired_y) = match slots
+                .iter()
+                .position(|s| matches!(s.action, crate::radial::SlotAction::Leaf(l) if l == leaf))
+            {
+                Some(index) => {
+                    let progress = crate::radial::slot_progress(state.wheel_anim, index, count);
+                    let step = 360.0 / count.max(1) as f32;
+                    let angle = -90.0_f32 + step * index as f32;
+                    let rad = (angle - 35.0 * (1.0 - progress)).to_radians();
+                    let (dir_x, dir_y) = (rad.cos(), rad.sin());
+                    let sx = cx + RADIUS * progress * dir_x;
+                    let sy = cy + RADIUS * progress * dir_y;
+                    let gap = SLOT_SIZE / 2.0 + 14.0;
+                    let dx = if dir_x >= 0.3 {
+                        sx + gap
+                    } else if dir_x <= -0.3 {
+                        sx - panel_w - gap
+                    } else {
+                        sx - panel_w / 2.0
+                    };
+                    let dy = if dir_y <= -0.3 {
+                        sy - panel_h - gap
+                    } else if dir_y >= 0.3 {
+                        sy + gap
+                    } else {
+                        sy - panel_h / 2.0
+                    };
+                    (dx, dy)
+                }
+                None => (cx + RADIUS + 34.0, cy - panel_h / 2.0),
             };
             let (px, py) = crate::radial::clamp_floating_pos(
                 desired_x,
-                cy - panel_h / 2.0,
+                desired_y,
                 panel_w,
                 panel_h,
                 state.canvas_size.0,
@@ -417,14 +534,53 @@ fn color_fan_panel(state: &AppState) -> Element<'_, Message> {
             ]
             .spacing(6)
             .align_y(alignment::Vertical::Center),
-            column(rows).spacing(6),
+            // Active colour preview (the merged swatch): click to open the
+            // full Copic palette; the pipette picks from the canvas.
             row![
-                leaf_button("Full Copic palette", Message::TogglePalette),
-                leaf_button("Custom…", Message::PickColor),
+                mouse_area(
+                    container(space::horizontal().height(26.0))
+                        .width(26.0)
+                        .style(|_theme| iced::widget::container::Style {
+                            background: Some(iced::Background::Color(theme::to_iced(
+                                state.brush_color
+                            ))),
+                            border: iced::Border {
+                                color: theme::PANEL_BORDER,
+                                width: 1.0,
+                                radius: 8.0.into(),
+                            },
+                            text_color: None,
+                            shadow: Default::default(),
+                            snap: false,
+                        })
+                )
+                .on_press(Message::TogglePalette),
+                text(
+                    crate::copic::find_code(&state.brush_color)
+                        .map(String::from)
+                        .unwrap_or_else(|| {
+                            format!(
+                                "#{:02X}{:02X}{:02X}",
+                                (state.brush_color.r * 255.0) as u8,
+                                (state.brush_color.g * 255.0) as u8,
+                                (state.brush_color.b * 255.0) as u8,
+                            )
+                        })
+                )
+                .size(11)
+                .color(theme::TEXT),
+                space::horizontal().width(Length::Fill),
                 leaf_button(
                     "Eyedropper",
                     Message::Tool(creative_canvas::Tool::Eyedropper)
                 ),
+            ]
+            .spacing(8)
+            .align_y(alignment::Vertical::Center),
+            column(rows).spacing(6),
+            row![
+                leaf_button("Full Copic palette", Message::TogglePalette),
+                leaf_button("Custom…", Message::PickColor),
             ]
             .spacing(6),
         ]
@@ -585,75 +741,6 @@ fn icon_button(icon_name: &str, message: Message, active: bool) -> Element<'stat
     .into()
 }
 
-/// Floating colour swatch: one round dot showing the active brush colour.
-/// Clicking it opens the floating Copic palette panel. Can be dragged like the tool wheel.
-/// Right-click (or Ctrl+click) opens the OS native color picker.
-fn color_swatch(state: &AppState) -> Element<'_, Message> {
-    const SWATCH_SIZE: f32 = 40.0;
-
-    // Always draw at the live position: during a drag color_pos already
-    // tracks the cursor (drawing at the drag origin froze the swatch
-    // under the cursor until release).
-    let (cx, cy) = state.color_pos;
-
-    let dot = mouse_area(
-        container(space::horizontal().height(SWATCH_SIZE))
-            .width(SWATCH_SIZE)
-            .height(SWATCH_SIZE)
-            .style(move |_theme| iced::widget::container::Style {
-                background: Some(iced::Background::Color(theme::to_iced(state.brush_color))),
-                border: iced::Border {
-                    color: if state.palette_open {
-                        theme::ACCENT
-                    } else {
-                        Color::from_rgba(0.0, 0.0, 0.0, 0.25)
-                    },
-                    width: 2.0,
-                    radius: (SWATCH_SIZE / 2.0).into(),
-                },
-                text_color: None,
-                shadow: iced::Shadow {
-                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.15),
-                    offset: iced::Vector::new(0.0, 1.0),
-                    blur_radius: 4.0,
-                },
-                snap: false,
-            }),
-    )
-    .on_press(Message::ColorPress)
-    .on_move(|point| Message::ColorDrag(point.x, point.y))
-    .on_release(Message::ColorRelease);
-
-    // Draggable like the wheel hub: press-drag moves it, click toggles
-    // the palette. (The native picker / eyedropper live in the wheel's
-    // Colour leaf — a mini button here used to block drags.)
-    pin(opaque(dot)).x(cx).y(cy).into()
-}
-
-/// Full-window transparent layer that keeps receiving pointer events while
-/// the wheel is being dragged (so the drag continues outside the hub)
-fn wheel_drag_overlay(state: &AppState) -> Option<Element<'_, Message>> {
-    state.wheel_drag.as_ref().map(|_| {
-        opaque(
-            mouse_area(space::horizontal().width(Length::Fill).height(Length::Fill))
-                .on_move(|point| Message::WheelDrag(point.x, point.y))
-                .on_release(Message::WheelRelease),
-        )
-    })
-}
-
-/// Full-window transparent layer that keeps receiving pointer events while
-/// the color swatch is being dragged
-fn color_drag_overlay(state: &AppState) -> Option<Element<'_, Message>> {
-    state.color_drag.map(|_| {
-        opaque(
-            mouse_area(space::horizontal().width(Length::Fill).height(Length::Fill))
-                .on_move(|point| Message::ColorDrag(point.x, point.y))
-                .on_release(Message::ColorRelease),
-        )
-    })
-}
-
 /// Copic palette panel: every Copic family with its swatch rows, floating
 /// beside the colour strip. Clicking a swatch sets the brush colour; the
 /// footer shows the Copic code of the current colour.
@@ -765,6 +852,18 @@ fn copic_palette(state: &AppState) -> Element<'_, Message> {
 }
 
 /// Full-window transparent layer that keeps receiving pointer events while
+/// the wheel is being dragged (so the drag continues outside the hub)
+fn wheel_drag_overlay(state: &AppState) -> Option<Element<'_, Message>> {
+    state.wheel_drag.as_ref().map(|_| {
+        opaque(
+            mouse_area(space::horizontal().width(Length::Fill).height(Length::Fill))
+                .on_move(|point| Message::WheelDrag(point.x, point.y))
+                .on_release(Message::WheelRelease),
+        )
+    })
+}
+
+/// Full-window transparent layer that keeps receiving pointer events while
 /// the Copic palette is being dragged by its grip
 fn palette_drag_overlay(state: &AppState) -> Option<Element<'_, Message>> {
     state.palette_drag.as_ref().map(|_| {
@@ -815,12 +914,18 @@ fn layers_panel(state: &AppState) -> Element<'_, Message> {
         .spacing(0),
     )
     .width(width)
-    .height(Length::Fill)
+    // Explicit height, NOT Length::Fill: inside `pin`/`stack` the Fill
+    // height collapsed to ~0 (the panel background vanished and the
+    // rows spilled over the canvas while drawing / adding layers).
+    // The window height is known exactly from the canvas size.
+    .height(state.canvas_size.1.max(1.0))
     .style(theme::panel_style);
 
     // Draggable resize edge on the panel's left border.
     let resize_edge = mouse_area(container(
-        space::horizontal().width(8.0).height(Length::Fill),
+        space::horizontal()
+            .width(8.0)
+            .height(state.canvas_size.1.max(1.0)),
     ))
     .on_press(Message::PanelResizePress)
     .on_move(|point: iced::Point| Message::PanelResizeDrag(point.x))

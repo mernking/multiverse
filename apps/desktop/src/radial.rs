@@ -94,6 +94,11 @@ pub fn slots(level: WheelLevel, active_layer: Option<LayerId>, brush_size: f32) 
                 label: "Brush",
                 action: Leaf(WheelLeaf::Brush),
             },
+            Slot {
+                icon: "image-plus",
+                label: "Import",
+                action: Msg(Some(Message::ImportMedia)),
+            },
         ],
         WheelLevel::Pen => vec![
             Slot {
@@ -282,11 +287,6 @@ pub fn slots(level: WheelLevel, active_layer: Option<LayerId>, brush_size: f32) 
                 action: Msg(Some(Message::Save)),
             },
             Slot {
-                icon: "image-plus",
-                label: "Import media",
-                action: Msg(Some(Message::ImportMedia)),
-            },
-            Slot {
                 icon: "plus",
                 label: "Brush bigger",
                 action: Msg(Some(Message::BrushSize(
@@ -365,14 +365,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn root_has_eight_slots_including_two_leaves() {
+    fn root_has_nine_slots_including_two_leaves_and_import() {
         let slots = slots(WheelLevel::Root, None, 4.0);
-        assert_eq!(slots.len(), 8);
+        assert_eq!(slots.len(), 9);
         let leaves = slots
             .iter()
             .filter(|s| matches!(s.action, SlotAction::Leaf(_)))
             .count();
         assert_eq!(leaves, 2, "Colour and Brush spread instead of flipping");
+        // Import is a top-level root tool.
+        let import = slots
+            .iter()
+            .find(|s| s.label == "Import")
+            .expect("root Import slot");
+        assert!(matches!(
+            import.action,
+            SlotAction::Msg(Some(Message::ImportMedia))
+        ));
     }
 
     #[test]

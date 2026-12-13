@@ -51,7 +51,12 @@ pub fn subscription(state: &crate::state::AppState) -> Subscription<Message> {
         })
     });
 
-    if state.wheel_open && state.wheel_anim < 1.0 {
+    if state.splash.is_some() {
+        Subscription::batch([
+            keyboard,
+            iced::time::every(std::time::Duration::from_millis(16)).map(|_| Message::SplashTick),
+        ])
+    } else if state.wheel_open && state.wheel_anim < 1.0 {
         Subscription::batch([
             keyboard,
             iced::time::every(std::time::Duration::from_millis(16)).map(|_| Message::WheelTick),

@@ -8,6 +8,25 @@ use creative_domain::{Color, DocumentId, LayerId};
 
 use crate::theme;
 
+/// The bundled application icon (`resources/icon.png`), decoded once and
+/// reused for the rotating splash intro.
+pub fn app_icon_handle() -> iced::widget::image::Handle {
+    static HANDLE: std::sync::OnceLock<iced::widget::image::Handle> = std::sync::OnceLock::new();
+    HANDLE
+        .get_or_init(|| {
+            let bytes = include_bytes!("../../../resources/icon.png");
+            match image::load_from_memory(bytes) {
+                Ok(img) => {
+                    let rgba = img.to_rgba8();
+                    let (w, h) = (rgba.width(), rgba.height());
+                    iced::widget::image::Handle::from_rgba(w, h, rgba.into_raw())
+                }
+                Err(_) => iced::widget::image::Handle::from_rgba(1, 1, vec![0, 0, 0, 0]),
+            }
+        })
+        .clone()
+}
+
 /// The desktop application state.
 ///
 /// Wraps the shared engine (`creative_application::Application`) together
@@ -51,14 +70,10 @@ pub struct AppState {
     pub panel_resize: Option<(f32, f32)>,
     /// Screen position of the tool wheel centre
     pub wheel_pos: (f32, f32),
-    /// Screen position of the color swatch
-    pub color_pos: (f32, f32),
     /// In-progress wheel drag (press → move → release)
     pub wheel_drag: Option<WheelDrag>,
     /// In-progress transform-gizmo drag (move/scale/rotate)
     pub gizmo_drag: Option<GizmoDrag>,
-    /// In-progress color swatch drag
-    pub color_drag: Option<ColorDrag>,
     /// Imported images decoded for rendering, keyed by engine image id
     pub image_handles: std::collections::HashMap<uuid::Uuid, ImageEntry>,
     /// Layer the user selected in the layers panel (primary selection)
@@ -71,6 +86,11 @@ pub struct AppState {
     pub layer_visibility_filter: crate::message::LayerVisibilityFilter,
     /// Layer panel width (for resizing), clamped to 240..=420 when rendered
     pub layer_panel_width: f32,
+    /// Splash intro progress (Some(0.0..1.0) while the rotating-icon
+    /// frameless window is up; None once the main window has opened)
+    pub splash: Option<f32>,
+    /// The main window id, captured when the splash hands over
+    pub window_id: Option<iced::window::Id>,
     /// Size of the canvas area in logical pixels
     pub canvas_size: (f32, f32),
     /// Last status message shown in the title bar
@@ -241,16 +261,16 @@ impl AppState {
             palette_drag: None,
             panel_resize: None,
             wheel_pos: (64.0, 140.0),
-            color_pos: (20.0, 212.0),
             wheel_drag: None,
             gizmo_drag: None,
-            color_drag: None,
             image_handles: std::collections::HashMap::new(),
             active_layer,
             selected_layers: std::collections::HashSet::new(),
             layer_search_filter: String::new(),
             layer_visibility_filter: crate::message::LayerVisibilityFilter::All,
             layer_panel_width: 300.0,
+            splash: Some(0.0),
+            window_id: None,
             canvas_size: (1280.0, 800.0),
             status: String::from("Ready"),
         }

@@ -19,6 +19,10 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
 
     // Media import opens a native file dialog in the background
     if let Message::ImportMedia = message {
+        state.wheel_open = false;
+        state.wheel_level = crate::message::WheelLevel::Root;
+        state.wheel_leaf = None;
+        state.wheel_hover = None;
         return open_media_dialog();
     }
 
@@ -155,6 +159,35 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
                 doc_state.active_layer = Some(layer_id);
             }
         }
+        Message::SplashTick => {
+            if let Some(progress) = state.splash {
+                let next = progress + 0.018;
+                if next >= 1.0 {
+                    // Intro finished: hand the frameless splash window over
+                    // to the main window (resize + decorations + centre).
+                    state.splash = None;
+                    return iced::window::oldest().map(Message::SplashWindow);
+                }
+                state.splash = Some(next);
+            }
+        }
+        Message::SplashWindow(window_id) => {
+            state.window_id = window_id;
+            if let Some(id) = window_id {
+                return iced::Task::batch([
+                    iced::window::resize::<Message>(id, iced::Size::new(1280.0, 800.0)).discard(),
+                    iced::window::toggle_decorations::<Message>(id).discard(),
+                    iced::window::monitor_size(id).map(Message::SplashMonitor),
+                ]);
+            }
+        }
+        Message::SplashMonitor(monitor) => {
+            if let (Some(id), Some(monitor)) = (state.window_id, monitor) {
+                let x = ((monitor.width - 1280.0) / 2.0).max(0.0);
+                let y = ((monitor.height - 800.0) / 2.0).max(0.0);
+                return iced::window::move_to::<Message>(id, iced::Point::new(x, y)).discard();
+            }
+        }
         Message::ToggleGrid => {
             if let Some(doc_state) = state.engine.document_mut(document) {
                 let show = doc_state.canvas.show_grid();
@@ -164,12 +197,12 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
         Message::TogglePalette => {
             state.palette_open = !state.palette_open;
             if state.palette_open {
-                // Anchor beside the colour swatch (like the leaf fan),
-                // clamped fully on screen.
-                let (sx, sy) = state.color_pos;
+                // Colour lives in the radial now (no standalone swatch):
+                // anchor the palette beside the wheel, clamped on screen.
+                let (wx, wy) = state.wheel_pos;
                 state.palette_pos = crate::radial::clamp_floating_pos(
-                    sx + 52.0,
-                    sy,
+                    wx + 120.0,
+                    wy - 120.0,
                     210.0,
                     340.0,
                     state.canvas_size.0,
@@ -206,6 +239,19 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
                         Some(crate::radial::SlotAction::Leaf(leaf)) => {
                             state.wheel_leaf = Some(*leaf)
                         }
+                        Some(crate::radial::SlotAction::Navigate(level)) => {
+                            // Hover flips into sub-options automatically
+                            // (no click needed). Keep the flip snappy: start
+                            // the bloom part-way so sweeping across slots
+                            // does not restart a full animation each time.
+                            // Returning the pointer to the hub flips back
+                            // (WheelHome).
+                            let level = *level;
+                            state.wheel_level = level;
+                            state.wheel_anim = state.wheel_anim.max(0.5);
+                            state.wheel_leaf = None;
+                            state.wheel_hover = None;
+                        }
                         _ => state.wheel_leaf = None,
                     }
                 }
@@ -213,6 +259,16 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
             }
             // Leaving a slot keeps the leaf up briefly (the pointer may be
             // heading for the panel); WheelLeafClear dismisses it.
+        }
+        Message::WheelHome => {
+            // Pointer is back at the wheel centre: return to root and
+            // dismiss any leaf panel, no click required.
+            if state.wheel_level != crate::message::WheelLevel::Root {
+                state.wheel_level = crate::message::WheelLevel::Root;
+                state.wheel_anim = state.wheel_anim.max(0.5);
+            }
+            state.wheel_leaf = None;
+            state.wheel_hover = None;
         }
         Message::WheelLeafClear => {
             state.wheel_hover = None;
@@ -319,67 +375,11 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
                 }
             }
         }
-        Message::ColorPress => {
-            state.color_drag = Some(crate::state::ColorDrag {
-                start: None,
-                origin: state.color_pos,
-                moved: false,
-            });
-        }
         Message::PickColor => {
             // Open native OS color picker
             if let Some(color) = pick_native_color() {
                 state.brush_color = color;
                 let _ = state.engine.set_brush_color(document, color);
-            }
-        }
-        Message::ColorDrag(x, y) => {
-            if let Some(drag) = &mut state.color_drag {
-                let (sx, sy) = match drag.start {
-                    Some(start) => start,
-                    None => {
-                        drag.start = Some((x, y));
-                        return iced::Task::none();
-                    }
-                };
-                let (dx, dy) = (x - sx, y - sy);
-                if !drag.moved && dx.hypot(dy) < 6.0 {
-                    return iced::Task::none();
-                }
-                drag.moved = true;
-                const MIN_CX: f32 = 16.0;
-                const MIN_CY: f32 = 16.0;
-                let cx = (drag.origin.0 + dx).max(MIN_CX);
-                let cy = (drag.origin.1 + dy).max(MIN_CY);
-                // Also keep it from going off-screen
-                let max_cx = state.canvas_size.0 - 56.0;
-                let max_cy = state.canvas_size.1 - 56.0;
-                let cx = cx.min(max_cx);
-                let cy = cy.min(max_cy);
-                // Update color_pos directly (like wheel_pos) instead of drag.origin
-                // to avoid compounding/acceleration
-                state.color_pos = (cx, cy);
-            }
-        }
-        Message::ColorRelease => {
-            if let Some(drag) = state.color_drag.take() {
-                if !drag.moved {
-                    // A plain click on the swatch toggles the palette
-                    state.palette_open = !state.palette_open;
-                    if state.palette_open {
-                        let (sx, sy) = state.color_pos;
-                        state.palette_pos = crate::radial::clamp_floating_pos(
-                            sx + 52.0,
-                            sy,
-                            210.0,
-                            340.0,
-                            state.canvas_size.0,
-                            state.canvas_size.1,
-                        );
-                    }
-                }
-                // Dragged: color_pos already holds the drop position.
-                // (Previously this snapped back to drag.origin.)
             }
         }
         Message::ToggleLayerVisible(layer_id) => {
