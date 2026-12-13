@@ -115,13 +115,14 @@ fn erase_undo_restores_erased_object() {
     assert_eq!(app.document(doc).unwrap().canvas.geometries().len(), 1);
     let object_id = *app.document(doc).unwrap().canvas.geometries().keys().next().unwrap();
 
-    // Erase across it
+    // Erase across it — the Slice eraser cuts strokes, so cover beyond
+    // both ends (590..720 vs stroke 600..710) for a full erase.
     app.set_tool(doc, creative_canvas::Tool::Eraser).unwrap();
-    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Down, 605.0, 400.0, 1));
-    for x in 610..=700 {
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Down, 590.0, 400.0, 1));
+    for x in 595..=720 {
         let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Move, x as f64, 400.0, 1));
     }
-    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Up, 705.0, 400.0, 0));
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Up, 720.0, 400.0, 0));
 
     let state = app.document(doc).unwrap();
     assert!(

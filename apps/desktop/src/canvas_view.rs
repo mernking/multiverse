@@ -117,10 +117,10 @@ impl canvas::Program<Message> for CanvasView<'_> {
         renderer: &Renderer,
         _theme: &iced::Theme,
         bounds: Rectangle,
-        _cursor: mouse::Cursor,
+        cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        self.draw_document(&mut frame, bounds);
+        self.draw_document(&mut frame, bounds, cursor);
         vec![frame.into_geometry()]
     }
 
@@ -223,7 +223,7 @@ impl GizmoScreen {
 }
 
 impl CanvasView<'_> {
-    fn draw_document(&self, frame: &mut Frame, bounds: Rectangle) {
+    fn draw_document(&self, frame: &mut Frame, bounds: Rectangle, cursor: mouse::Cursor) {
         let Some(document) = self.state.document else {
             return;
         };
@@ -264,6 +264,7 @@ impl CanvasView<'_> {
         }
 
         self.draw_preview(frame, canvas, viewport);
+        self.draw_brush_hover(frame, bounds, cursor);
 
         // Transform gizmo when something is selected with the Select tool
         if let Some(gizmo) = self.gizmo_screen(bounds) {
@@ -611,6 +612,36 @@ impl CanvasView<'_> {
             }
             _ => {}
         }
+    }
+
+    /// Hover brush preview: ring at the cursor sized to the active brush
+    /// (diameter matches the committed stroke width on screen).
+    fn draw_brush_hover(&self, frame: &mut Frame, bounds: Rectangle, cursor: mouse::Cursor) {
+        use creative_canvas::Tool;
+        let diameter_world = match self.state.active_tool {
+            Tool::Pen | Tool::Eraser => self.state.brush_size,
+            Tool::Pencil => self.state.brush_size * 0.7,
+            Tool::Brush => self.state.brush_size * 2.0,
+            _ => return,
+        };
+        let Some(position) = cursor.position_in(bounds) else {
+            return;
+        };
+        let Some(document) = self.state.document else {
+            return;
+        };
+        let Some(doc_state) = self.state.engine.document(document) else {
+            return;
+        };
+        let zoom = doc_state.canvas.camera().zoom as f32;
+        let radius = (diameter_world * zoom / 2.0).max(1.5);
+        let mut ring = theme::ACCENT;
+        ring.a = 0.85;
+        frame.stroke(
+            &Path::circle(position, radius),
+            Stroke::default().with_width(1.0).with_color(ring),
+        );
+        frame.fill(&Path::circle(position, 1.5), ring);
     }
 
     /// Draw the transform gizmo over the current selection

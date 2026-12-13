@@ -500,6 +500,64 @@ fn move_recolor_and_delete_object() {
 }
 
 #[test]
+fn slice_eraser_cuts_stroke_in_two_and_undo_restores() {
+    let mut app = Application::new(AppConfig::default()).unwrap();
+    let doc = app.create_document("test", None).unwrap();
+    app.resize(doc, 1280, 800, 1.0).unwrap();
+
+    // Horizontal pencil stroke (centreline stroke → sliceable)
+    app.set_tool(doc, Tool::Pencil).unwrap();
+    app.set_brush_size(doc, 2.0).unwrap();
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Down, 600.0, 300.0, 1));
+    for x in 610..=700 {
+        let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Move, x as f64, 300.0, 1));
+    }
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Up, 700.0, 300.0, 0));
+    assert_eq!(app.document(doc).unwrap().canvas.geometries().len(), 1);
+
+    // Eraser: vertical pass across the middle at x=650
+    app.set_tool(doc, Tool::Eraser).unwrap();
+    app.set_brush_size(doc, 12.0).unwrap();
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Down, 650.0, 280.0, 1));
+    for y in 285..=320 {
+        let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Move, 650.0, y as f64, 1));
+    }
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Up, 650.0, 320.0, 0));
+
+    // Stroke is now two separate runs side by side (bbox gap at the cut)
+    let geoms: Vec<Geometry> = app
+        .document(doc)
+        .unwrap()
+        .canvas
+        .geometries()
+        .values()
+        .cloned()
+        .collect();
+    assert_eq!(geoms.len(), 2, "slice must keep both runs as geometry");
+    let mut boxes: Vec<(f64, f64)> = geoms
+        .iter()
+        .map(|g| {
+            let b = g.bounding_box();
+            (b.min.x, b.max.x)
+        })
+        .collect();
+    boxes.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    assert!(
+        boxes[0].1 < boxes[1].0 + 20.0,
+        "runs should be separated at the cut: {boxes:?}"
+    );
+
+    // Undo steps back over the slice records (extra run, then transform)
+    let _ = app.undo(doc);
+    let _ = app.undo(doc);
+    assert_eq!(
+        app.document(doc).unwrap().canvas.geometries().len(),
+        1,
+        "undoing the slice restores the single original stroke"
+    );
+}
+
+#[test]
 fn new_content_defaults_to_topmost_layer() {
     let mut app = Application::new(AppConfig::default()).unwrap();
     let doc = app.create_document("test", None).unwrap();

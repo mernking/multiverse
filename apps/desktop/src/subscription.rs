@@ -56,10 +56,10 @@ pub fn subscription(state: &crate::state::AppState) -> Subscription<Message> {
             keyboard,
             iced::time::every(std::time::Duration::from_millis(16)).map(|_| Message::SplashTick),
         ])
-    } else if state.wheel_open && state.wheel_anim < 1.0 {
+    } else if state.wheel_open && (state.wheel_anim - 1.0).abs() > 0.001 {
         Subscription::batch([
             keyboard,
-            iced::time::every(std::time::Duration::from_millis(16)).map(|_| Message::WheelTick),
+            iced::time::every(std::time::Duration::from_millis(8)).map(|_| Message::WheelTick),
         ])
     } else {
         keyboard

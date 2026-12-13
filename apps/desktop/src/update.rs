@@ -217,6 +217,7 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
             state.wheel_open = true;
             state.wheel_level = crate::message::WheelLevel::Root;
             state.wheel_anim = 0.0;
+            state.wheel_anim_vel = 0.0;
             state.wheel_hover = None;
             state.wheel_leaf = None;
             state.wheel_pos = clamp_wheel_pos(state, x, y);
@@ -225,6 +226,7 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
             // Flip the wheel into the submenu (replay the spread animation).
             state.wheel_level = level;
             state.wheel_anim = 0.0;
+            state.wheel_anim_vel = 0.0;
             state.wheel_hover = None;
             state.wheel_leaf = None;
         }
@@ -251,6 +253,7 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
                             let level = *level;
                             state.wheel_level = level;
                             state.wheel_anim = 0.0;
+                            state.wheel_anim_vel = 0.0;
                             state.wheel_leaf = None;
                             state.wheel_hover = None;
                         }
@@ -268,6 +271,7 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
             if state.wheel_level != crate::message::WheelLevel::Root {
                 state.wheel_level = crate::message::WheelLevel::Root;
                 state.wheel_anim = 0.0;
+                state.wheel_anim_vel = 0.0;
             }
             state.wheel_leaf = None;
             state.wheel_hover = None;
@@ -280,8 +284,20 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
             state.wheel_leaf = Some(leaf);
         }
         Message::WheelTick => {
-            if state.wheel_open && state.wheel_anim < 1.0 {
-                state.wheel_anim = (state.wheel_anim + 0.07).min(1.0);
+            if state.wheel_open {
+                // Apple-style spring: semi-implicit integration at 120 Hz
+                // (subscription ticks every 8ms while animating). ζ≈0.73
+                // gives a quick rise with one soft overshoot, ~0.45s settle.
+                let dt = 0.008_f32;
+                let stiffness = 320.0_f32;
+                let damping = 26.0_f32;
+                let acc = -stiffness * (state.wheel_anim - 1.0) - damping * state.wheel_anim_vel;
+                state.wheel_anim_vel += acc * dt;
+                state.wheel_anim += state.wheel_anim_vel * dt;
+                if (state.wheel_anim - 1.0).abs() < 0.001 && state.wheel_anim_vel.abs() < 0.01 {
+                    state.wheel_anim = 1.0;
+                    state.wheel_anim_vel = 0.0;
+                }
             }
         }
         Message::PalettePress => {
@@ -344,11 +360,11 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
                 drag.moved = true;
                 let target = (drag.origin.0 + dx, drag.origin.1 + dy);
                 let (w, h) = state.canvas_size;
-                let max_x = if w > 260.0 { w - 115.0 } else { target.0 };
-                let max_y = if h > 260.0 { h - 115.0 } else { target.1 };
+                let max_x = if w > 300.0 { w - 140.0 } else { target.0 };
+                let max_y = if h > 300.0 { h - 140.0 } else { target.1 };
                 state.wheel_pos = (
-                    target.0.clamp(60.0, max_x.max(60.0)),
-                    target.1.clamp(48.0, max_y.max(48.0)),
+                    target.0.clamp(100.0, max_x.max(100.0)),
+                    target.1.clamp(95.0, max_y.max(95.0)),
                 );
             }
         }
@@ -360,19 +376,24 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
                         // (MorningDAW: "Back to TRACK").
                         state.wheel_level = crate::message::WheelLevel::Root;
                         state.wheel_anim = 0.0;
+                        state.wheel_anim_vel = 0.0;
                         state.wheel_leaf = None;
                         state.wheel_hover = None;
+                    } else if state.wheel_open {
+                        // Concepts signature: tapping the hub centre at root
+                        // toggles the Colour leaf (centre = active colour).
+                        state.wheel_leaf =
+                            if state.wheel_leaf == Some(crate::message::WheelLeaf::Color) {
+                                None
+                            } else {
+                                Some(crate::message::WheelLeaf::Color)
+                            };
                     } else {
-                        // A plain click on the hub toggles the wheel; opening
-                        // replays the spread animation at root level.
-                        state.wheel_open = !state.wheel_open;
-                        if state.wheel_open {
-                            state.wheel_level = crate::message::WheelLevel::Root;
-                            state.wheel_anim = 0.0;
-                        } else {
-                            state.wheel_leaf = None;
-                            state.wheel_hover = None;
-                        }
+                        // A plain click on the hub opens the wheel (spring bloom).
+                        state.wheel_open = true;
+                        state.wheel_level = crate::message::WheelLevel::Root;
+                        state.wheel_anim = 0.0;
+                        state.wheel_anim_vel = 0.0;
                     }
                 }
             }
@@ -782,11 +803,11 @@ fn sync_brush(state: &mut AppState, document: creative_domain::DocumentId) {
 /// Clamp a wheel centre so the hub and slots stay reachable on screen.
 fn clamp_wheel_pos(state: &AppState, x: f32, y: f32) -> (f32, f32) {
     let (w, h) = state.canvas_size;
-    let max_x = if w > 260.0 { w - 115.0 } else { x };
-    let max_y = if h > 260.0 { h - 115.0 } else { y };
+    let max_x = if w > 300.0 { w - 140.0 } else { x };
+    let max_y = if h > 300.0 { h - 140.0 } else { y };
     (
-        x.clamp(60.0, max_x.max(60.0)),
-        y.clamp(48.0, max_y.max(48.0)),
+        x.clamp(100.0, max_x.max(100.0)),
+        y.clamp(95.0, max_y.max(95.0)),
     )
 }
 

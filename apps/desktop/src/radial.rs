@@ -393,6 +393,16 @@ pub fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
+/// Ease-out-back: gentle ~4% overshoot past 1.0 before settling — the
+/// subtle "springy" settle Apple-style UI motion uses (c1=1.3 is far
+/// gentler than the classic 1.70158).
+pub fn ease_out_back(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let c1 = 1.3_f32;
+    let c3 = c1 + 1.0;
+    1.0 + c3 * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2)
+}
+
 /// Staggered per-slot spread progress for a slot in a wheel of `count`
 /// slots at global animation progress `anim` (0.0 just flipped → 1.0 done).
 /// Each slot flies out in sequence, so the wheel blooms rather than pops.
@@ -404,7 +414,7 @@ pub fn slot_progress(anim: f32, index: usize, count: usize) -> f32 {
     } else {
         stagger * index as f32 / (count - 1) as f32
     };
-    ease_out_cubic((anim - start) / span)
+    ease_out_back((anim - start) / span)
 }
 
 /// Clamp a floating panel position so the whole panel stays on screen.
@@ -484,6 +494,10 @@ mod tests {
         assert_eq!(ease_out_cubic(0.0), 0.0);
         assert_eq!(ease_out_cubic(1.0), 1.0);
         assert_eq!(ease_out_cubic(2.0), 1.0);
+        // Back easing overshoots slightly near the end, then settles at 1.
+        assert!(ease_out_back(0.8) > 1.0, "gentle overshoot expected");
+        assert_eq!(ease_out_back(1.0), 1.0);
+        assert_eq!(ease_out_back(0.0), 0.0);
     }
 
     #[test]

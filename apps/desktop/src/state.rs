@@ -52,8 +52,11 @@ pub struct AppState {
     pub wheel_open: bool,
     /// Current radial wheel level (root or a flipped-in submenu)
     pub wheel_level: crate::message::WheelLevel,
-    /// Wheel spread animation progress (0.0 = just flipped/opened → 1.0 settled)
+    /// Wheel spread animation progress (0.0 = just flipped/opened → 1.0 settled;
+    /// spring-integrated, may overshoot slightly past 1.0)
     pub wheel_anim: f32,
+    /// Wheel animation spring velocity (Apple-style spring, integrated per tick)
+    pub wheel_anim_vel: f32,
     /// Hovered wheel slot index (`usize::MAX` while over a leaf panel)
     pub wheel_hover: Option<usize>,
     /// Leaf panel currently spread beside the wheel, if any
@@ -300,6 +303,7 @@ impl AppState {
             wheel_open: false,
             wheel_level: crate::message::WheelLevel::Root,
             wheel_anim: 1.0,
+            wheel_anim_vel: 0.0,
             wheel_hover: None,
             wheel_leaf: None,
             hand_drawn,
@@ -307,7 +311,7 @@ impl AppState {
             palette_pos: (88.0, 120.0),
             palette_drag: None,
             panel_resize: None,
-            wheel_pos: (122.0, 190.0),
+            wheel_pos: (158.0, 224.0),
             wheel_drag: None,
             gizmo_drag: None,
             image_handles: std::collections::HashMap::new(),

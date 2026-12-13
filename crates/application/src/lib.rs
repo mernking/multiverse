@@ -11,8 +11,8 @@ use creative_domain::{
     BlendMode, BrushId, Camera, Color, DocumentId, LayerId, ObjectId, Point2, Rect, Transform2D,
 };
 use creative_geometry::{
-    BoundingBox, Geometry, ImageGeometry, PathGeometry, PathSegment, ShapeGeometry, ShapeType,
-    StrokeStyle, TextGeometry,
+    smooth_segments, BoundingBox, Geometry, ImageGeometry, PathGeometry, PathSegment,
+    ShapeGeometry, ShapeType, StrokeStyle, TextGeometry,
 };
 use creative_history::{History, HistoryError};
 use creative_input::{InputConfig, InputProcessor, PointerEvent, RawKeyEvent, RawPointerEvent};
@@ -910,7 +910,7 @@ impl Application {
                                 doc_state.canvas.active_tool(),
                                 creative_canvas::Tool::Eraser
                             ) {
-                                events.extend(Self::erase_at_points(doc_state, &points)?);
+                                events.extend(Self::slice_at_points(doc_state, &points)?);
                             } else {
                                 // Use the active brush preset when available; it
                                 // decides width dynamics (pressure/velocity),
@@ -1712,6 +1712,122 @@ impl Application {
             .collect()
     }
 
+    /// Slice eraser (Concepts "Slice"): cuts centreline strokes where the
+    /// eraser path crosses them, keeping the remaining runs as edited
+    /// geometry. Filled-outline strokes, shapes, text and images still
+    /// erase whole-object (documented v1 limitation).
+    fn slice_at_points(
+        doc_state: &mut DocumentState,
+        points: &[Point2],
+    ) -> Result<Vec<AppEvent>, AppError> {
+        let document_id = doc_state.document.meta.id;
+        let radius = doc_state
+            .active_brush
+            .and_then(|id| doc_state.brush_engine.get_preset(id))
+            .map(|preset| (preset.base_size as f64 / 2.0).max(2.0))
+            .unwrap_or(2.0);
+        let tolerance = (radius * 2.0).max(5.0);
+
+        let mut hit: Vec<ObjectId> = Vec::new();
+        for point in points {
+            for id in doc_state.canvas.query_point(*point, tolerance) {
+                if !hit.contains(&id) {
+                    hit.push(id);
+                }
+            }
+        }
+
+        let mut events = Vec::new();
+        let mut erased: Vec<(ObjectId, Option<LayerId>, Geometry)> = Vec::new();
+
+        for object_id in hit {
+            let Some(geometry) = doc_state.canvas.geometries().get(&object_id).cloned() else {
+                continue;
+            };
+            let layer_id = Self::find_object_layer(doc_state, object_id);
+
+            let sliceable = match &geometry {
+                Geometry::Path(path) => path.stroke.is_some(),
+                _ => false,
+            };
+            if !sliceable {
+                erased.push((object_id, layer_id, geometry));
+                continue;
+            }
+
+            let Geometry::Path(path) = &geometry else {
+                unreachable!()
+            };
+            let flat = flatten_segments(&path.segments);
+            let runs = slice_polyline(&flat, points, radius);
+            if runs.len() == 1 && runs[0].len() == flat.len() {
+                continue; // eraser never touched this stroke
+            }
+            if runs.is_empty() {
+                erased.push((object_id, layer_id, geometry));
+                continue;
+            }
+
+            // First run reuses the object id (one undoable transform);
+            // extra runs become new objects.
+            let mut runs_iter = runs.into_iter();
+            let first_run = runs_iter.next().expect("non-empty runs");
+            let mut first_path = path.clone();
+            first_path.segments = smooth_segments(&first_run);
+            let first_geometry = Geometry::Path(first_path);
+            doc_state
+                .canvas
+                .add_geometry(object_id, first_geometry.clone(), None);
+            Self::record_edit(
+                doc_state,
+                EditAction::TransformObjects {
+                    before: vec![(object_id, geometry.clone())],
+                    after: vec![(object_id, first_geometry)],
+                },
+            );
+            for run in runs_iter {
+                let mut extra = path.clone();
+                extra.segments = smooth_segments(&run);
+                let extra_geometry = Geometry::Path(extra);
+                let new_id = ObjectId::new();
+                doc_state
+                    .canvas
+                    .add_geometry(new_id, extra_geometry.clone(), layer_id);
+                if let Some(layer_id) = layer_id {
+                    let _ = doc_state.layer_tree.add_object(layer_id, new_id);
+                }
+                Self::record_edit(
+                    doc_state,
+                    EditAction::AddObject {
+                        object_id: new_id,
+                        layer_id: layer_id.unwrap_or(doc_state.layer_tree.root_id()),
+                        geometry: extra_geometry,
+                    },
+                );
+                events.push(AppEvent::ObjectCreated(document_id, new_id));
+            }
+            doc_state.modified = true;
+        }
+
+        for (object_id, layer_id, geometry) in &erased {
+            doc_state.canvas.remove_geometry(*object_id);
+            doc_state.canvas.remove_object_layer(*object_id);
+            doc_state.canvas.deselect_object(*object_id);
+            if let Some(layer_id) = layer_id {
+                let _ = doc_state.layer_tree.remove_object(*layer_id, *object_id);
+            }
+            events.push(AppEvent::ObjectDeleted(document_id, *object_id));
+        }
+        if !erased.is_empty() {
+            Self::record_edit(doc_state, EditAction::EraseObjects { objects: erased });
+            doc_state.modified = true;
+        }
+        if !events.is_empty() {
+            events.push(AppEvent::DocumentModified(document_id));
+        }
+        Ok(events)
+    }
+
     fn erase_at_points(
         doc_state: &mut DocumentState,
         points: &[Point2],
@@ -2116,4 +2232,90 @@ mod tests {
         app.set_active_document(doc2).unwrap();
         assert_eq!(app.active_document(), Some(doc2));
     }
+}
+
+/// Sample path segments into a flat polyline (cubics sampled at 10 steps).
+fn flatten_segments(segments: &[PathSegment]) -> Vec<Point2> {
+    let mut out: Vec<Point2> = Vec::new();
+    let mut current = Point2::new(0.0, 0.0);
+    for segment in segments {
+        match segment {
+            PathSegment::MoveTo(p) => {
+                out.push(*p);
+                current = *p;
+            }
+            PathSegment::LineTo(p) => {
+                out.push(*p);
+                current = *p;
+            }
+            PathSegment::CubicTo(c1, c2, end) => {
+                let start = current;
+                for i in 1..=10 {
+                    let t = i as f64 / 10.0;
+                    let u = 1.0 - t;
+                    let x = u * u * u * start.x
+                        + 3.0 * u * u * t * c1.x
+                        + 3.0 * u * t * t * c2.x
+                        + t * t * t * end.x;
+                    let y = u * u * u * start.y
+                        + 3.0 * u * u * t * c1.y
+                        + 3.0 * u * t * t * c2.y
+                        + t * t * t * end.y;
+                    out.push(Point2::new(x, y));
+                }
+                current = *end;
+            }
+            PathSegment::ClosePath => {
+                if let Some(first) = out.first().copied() {
+                    out.push(first);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Split a polyline into the runs that survive an eraser path: points
+/// within `radius` of any eraser segment are cut out.
+fn slice_polyline(polyline: &[Point2], eraser: &[Point2], radius: f64) -> Vec<Vec<Point2>> {
+    let mut runs: Vec<Vec<Point2>> = Vec::new();
+    let mut current_run: Vec<Point2> = Vec::new();
+    for point in polyline {
+        if distance_to_polyline(*point, eraser) > radius {
+            current_run.push(*point);
+        } else if current_run.len() >= 2 {
+            runs.push(std::mem::take(&mut current_run));
+        } else {
+            current_run.clear();
+        }
+    }
+    if current_run.len() >= 2 {
+        runs.push(current_run);
+    }
+    runs
+}
+
+fn distance_to_polyline(point: Point2, polyline: &[Point2]) -> f64 {
+    if polyline.is_empty() {
+        return f64::INFINITY;
+    }
+    if polyline.len() == 1 {
+        return point.distance_to(polyline[0]);
+    }
+    polyline
+        .windows(2)
+        .map(|seg| distance_to_segment(point, seg[0], seg[1]))
+        .fold(f64::INFINITY, f64::min)
+}
+
+fn distance_to_segment(point: Point2, a: Point2, b: Point2) -> f64 {
+    let ab = (b.x - a.x, b.y - a.y);
+    let len2 = ab.0 * ab.0 + ab.1 * ab.1;
+    let t = if len2 <= f64::EPSILON {
+        0.0
+    } else {
+        (((point.x - a.x) * ab.0 + (point.y - a.y) * ab.1) / len2).clamp(0.0, 1.0)
+    };
+    let proj = Point2::new(a.x + ab.0 * t, a.y + ab.1 * t);
+    point.distance_to(proj)
 }

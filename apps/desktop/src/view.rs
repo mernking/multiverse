@@ -159,10 +159,10 @@ fn status_pill(state: &AppState) -> Element<'_, Message> {
 /// Every button sits in its own `pin` so only the button itself
 /// intercepts pointer events; the rest of the window stays live.
 fn tool_wheel(state: &AppState) -> Element<'_, Message> {
-    const RADIUS: f32 = 84.0;
-    const HUB_SIZE: f32 = 64.0;
-    const SLOT_SIZE: f32 = 42.0;
-    const DISC_SIZE: f32 = (RADIUS + SLOT_SIZE * 0.62) * 2.0;
+    const RADIUS: f32 = 96.0;
+    const HUB_SIZE: f32 = 72.0;
+    const SLOT_SIZE: f32 = 46.0;
+    const DISC_SIZE: f32 = 260.0;
 
     let (cx, cy) = state.wheel_pos;
     let mut pins: Vec<Element<'_, Message>> = Vec::new();
@@ -181,7 +181,7 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
             half_span: f32,
             fill: Color,
             label: String,
-            slot_offset: (f32, f32),
+            label_offset: (f32, f32),
         }
 
         struct WheelDisc {
@@ -208,7 +208,7 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
                 if disc_r > 1.0 {
                     frame.fill(&Path::circle(center, disc_r), theme::WHEEL_DISC);
                 }
-                const R_IN: f32 = 35.0;
+                const R_IN: f32 = 40.0;
                 for wedge in &self.wedges {
                     if wedge.progress <= 0.01 {
                         continue;
@@ -243,7 +243,9 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
                         }
                         b.close();
                     });
-                    frame.fill(&path, wedge.fill);
+                    let mut fill = wedge.fill;
+                    fill.a *= 0.35 + 0.65 * wedge.progress.clamp(0.0, 1.0);
+                    frame.fill(&path, fill);
 
                     // Wedge label under the icon, fading in as it settles.
                     let label_alpha = ((wedge.progress - 0.6) / 0.4).clamp(0.0, 1.0);
@@ -253,8 +255,8 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
                         frame.fill_text(Text {
                             content: wedge.label.clone(),
                             position: Point::new(
-                                center.x + wedge.slot_offset.0,
-                                center.y + wedge.slot_offset.1 + 19.0,
+                                center.x + wedge.label_offset.0,
+                                center.y + wedge.label_offset.1,
                             ),
                             size: iced::Pixels(9.5),
                             color,
@@ -281,14 +283,14 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
             crate::radial::slots(state.wheel_level, state.active_layer, state.brush_size);
         let count_now = slots_now.len();
         let step_now = 360.0 / count_now.max(1) as f32;
-        let spin = (1.0 - crate::radial::ease_out_cubic(state.wheel_anim)) * -55.0;
+        let spin = (1.0 - crate::radial::ease_out_cubic(state.wheel_anim)) * -12.0;
         let wedges: Vec<Wedge> = slots_now
             .iter()
             .enumerate()
             .map(|(index, slot)| {
                 let progress = crate::radial::slot_progress(state.wheel_anim, index, count_now);
                 let angle = -90.0_f32 + step_now * index as f32;
-                let rad = (angle + spin - 35.0 * (1.0 - progress)).to_radians();
+                let rad = (angle + spin - 10.0 * (1.0 - progress)).to_radians();
                 let hovered = state.wheel_hover == Some(index);
                 let (_, active, enabled) = slot_message(state, slot);
                 let mut fill = if hovered {
@@ -307,7 +309,10 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
                     half_span: (step_now / 2.0).to_radians() - 0.028,
                     fill,
                     label: slot.label.to_string(),
-                    slot_offset: (RADIUS * progress * rad.cos(), RADIUS * progress * rad.sin()),
+                    label_offset: (
+                        (DISC_SIZE / 2.0 - 18.0) * rad.cos(),
+                        (DISC_SIZE / 2.0 - 18.0) * rad.sin(),
+                    ),
                 }
             })
             .collect();
@@ -346,8 +351,8 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
         container(
             column![
                 svg(icons::icon(hub_icon_name))
-                    .width(26.0)
-                    .height(26.0)
+                    .width(30.0)
+                    .height(30.0)
                     .style(theme::icon_style(theme::WHEEL_GLYPH)),
                 text(dots).size(7).color(theme::WHEEL_ACCENT),
             ]
@@ -391,13 +396,13 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
     if state.wheel_open {
         let slots = crate::radial::slots(state.wheel_level, state.active_layer, state.brush_size);
         let count = slots.len();
-        let spin = (1.0 - crate::radial::ease_out_cubic(state.wheel_anim)) * -55.0;
+        let spin = (1.0 - crate::radial::ease_out_cubic(state.wheel_anim)) * -12.0;
         for (index, slot) in slots.iter().enumerate() {
             let progress = crate::radial::slot_progress(state.wheel_anim, index, count);
             let step = 360.0 / count.max(1) as f32;
             let angle = -90.0_f32 + step * index as f32 + spin;
             // Slots swirl slightly into place as they bloom outward.
-            let rad = (angle - 35.0 * (1.0 - progress)).to_radians();
+            let rad = (angle - 10.0 * (1.0 - progress)).to_radians();
             let sx = cx + RADIUS * progress * rad.cos();
             let sy = cy + RADIUS * progress * rad.sin();
 
@@ -482,9 +487,9 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
                 Some(index) => {
                     let progress = crate::radial::slot_progress(state.wheel_anim, index, count);
                     let step = 360.0 / count.max(1) as f32;
-                    let spin = (1.0 - crate::radial::ease_out_cubic(state.wheel_anim)) * -55.0;
+                    let spin = (1.0 - crate::radial::ease_out_cubic(state.wheel_anim)) * -12.0;
                     let angle = -90.0_f32 + step * index as f32 + spin;
-                    let rad = (angle - 35.0 * (1.0 - progress)).to_radians();
+                    let rad = (angle - 10.0 * (1.0 - progress)).to_radians();
                     let (dir_x, dir_y) = (rad.cos(), rad.sin());
                     let sx = cx + RADIUS * progress * dir_x;
                     let sy = cy + RADIUS * progress * dir_y;
