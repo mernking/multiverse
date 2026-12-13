@@ -164,27 +164,147 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
     let mut pins: Vec<Element<'_, Message>> = Vec::new();
 
     if state.wheel_open {
-        // The pie disc the slots sit on (MorningDAW wheel body).
-        let disc =
-            container(space::horizontal().width(DISC_SIZE).height(DISC_SIZE)).style(|_theme| {
-                iced::widget::container::Style {
-                    background: Some(iced::Background::Color(theme::WHEEL_DISC)),
-                    border: iced::Border {
-                        color: Color::from_rgba(1.0, 1.0, 1.0, 0.14),
-                        width: 1.0,
-                        radius: (DISC_SIZE / 2.0).into(),
-                    },
-                    text_color: None,
-                    shadow: iced::Shadow {
-                        color: Color::from_rgba(0.0, 0.0, 0.0, 0.25),
-                        offset: iced::Vector::new(0.0, 3.0),
-                        blur_radius: 10.0,
-                    },
-                    snap: false,
+        // MorningDAW pizza: one wedge slice per slot, separated by thin
+        // gaps over a dark disc. Hovered slice = orange, active = blue.
+        // Slices bloom outward with the same staggered progress as the
+        // slot buttons, which sit transparently on top of their slice.
+        use iced::widget::canvas::{Canvas, Frame, Geometry, Path, Program, Text};
+        use iced::{mouse, Point, Rectangle, Renderer};
+
+        struct Wedge {
+            center_angle: f32,
+            progress: f32,
+            half_span: f32,
+            fill: Color,
+            label: String,
+            slot_offset: (f32, f32),
+        }
+
+        struct WheelDisc {
+            wedges: Vec<Wedge>,
+            disc_radius: f32,
+            global_progress: f32,
+        }
+
+        impl<Message> Program<Message> for WheelDisc {
+            type State = ();
+
+            fn draw(
+                &self,
+                _state: &Self::State,
+                renderer: &Renderer,
+                _theme: &iced::Theme,
+                bounds: Rectangle,
+                _cursor: mouse::Cursor,
+            ) -> Vec<Geometry> {
+                let mut frame = Frame::new(renderer, bounds.size());
+                let center = Point::new(bounds.width / 2.0, bounds.height / 2.0);
+                let disc_r = self.disc_radius * crate::radial::ease_out_cubic(self.global_progress);
+                if disc_r > 1.0 {
+                    frame.fill(&Path::circle(center, disc_r), theme::WHEEL_DISC);
                 }
-            });
+                const R_IN: f32 = 31.0;
+                for wedge in &self.wedges {
+                    if wedge.progress <= 0.01 {
+                        continue;
+                    }
+                    let r_out = R_IN + (self.disc_radius - R_IN) * wedge.progress;
+                    let half = wedge.half_span * (0.25 + 0.75 * wedge.progress);
+                    let a0 = wedge.center_angle - half;
+                    let a1 = wedge.center_angle + half;
+                    let steps = 14;
+                    let mut pts: Vec<Point> = Vec::with_capacity(steps * 2 + 2);
+                    for k in 0..=steps {
+                        let a = a0 + (a1 - a0) * k as f32 / steps as f32;
+                        pts.push(Point::new(
+                            center.x + r_out * a.cos(),
+                            center.y + r_out * a.sin(),
+                        ));
+                    }
+                    for k in (0..=steps).rev() {
+                        let a = a0 + (a1 - a0) * k as f32 / steps as f32;
+                        pts.push(Point::new(
+                            center.x + R_IN * a.cos(),
+                            center.y + R_IN * a.sin(),
+                        ));
+                    }
+                    let path = Path::new(|b| {
+                        for (i, p) in pts.iter().enumerate() {
+                            if i == 0 {
+                                b.move_to(*p);
+                            } else {
+                                b.line_to(*p);
+                            }
+                        }
+                        b.close();
+                    });
+                    frame.fill(&path, wedge.fill);
+
+                    // Wedge label under the icon, fading in as it settles.
+                    let label_alpha = ((wedge.progress - 0.6) / 0.4).clamp(0.0, 1.0);
+                    if label_alpha > 0.0 && !wedge.label.is_empty() {
+                        let mut color = theme::WHEEL_GLYPH;
+                        color.a *= label_alpha;
+                        frame.fill_text(Text {
+                            content: wedge.label.clone(),
+                            position: Point::new(
+                                center.x + wedge.slot_offset.0,
+                                center.y + wedge.slot_offset.1 + 15.0,
+                            ),
+                            size: iced::Pixels(9.5),
+                            color,
+                            align_x: iced::alignment::Horizontal::Center.into(),
+                            ..Text::default()
+                        });
+                    }
+                }
+                vec![frame.into_geometry()]
+            }
+        }
+
+        let slots_now =
+            crate::radial::slots(state.wheel_level, state.active_layer, state.brush_size);
+        let count_now = slots_now.len();
+        let step_now = 360.0 / count_now.max(1) as f32;
+        let wedges: Vec<Wedge> = slots_now
+            .iter()
+            .enumerate()
+            .map(|(index, slot)| {
+                let progress = crate::radial::slot_progress(state.wheel_anim, index, count_now);
+                let angle = -90.0_f32 + step_now * index as f32;
+                let rad = (angle - 35.0 * (1.0 - progress)).to_radians();
+                let hovered = state.wheel_hover == Some(index);
+                let (_, active, enabled) = slot_message(state, slot);
+                let mut fill = if hovered {
+                    theme::WHEEL_ACCENT
+                } else if active {
+                    theme::ACCENT
+                } else {
+                    theme::WHEEL_SLICE
+                };
+                if !enabled {
+                    fill.a *= 0.45;
+                }
+                Wedge {
+                    center_angle: rad,
+                    progress,
+                    half_span: (step_now / 2.0).to_radians() - 0.028,
+                    fill,
+                    label: slot.label.to_string(),
+                    slot_offset: (RADIUS * progress * rad.cos(), RADIUS * progress * rad.sin()),
+                }
+            })
+            .collect();
+
+        let disc_canvas = Canvas::new(WheelDisc {
+            wedges,
+            disc_radius: DISC_SIZE / 2.0,
+            global_progress: state.wheel_anim,
+        })
+        .width(DISC_SIZE)
+        .height(DISC_SIZE);
         pins.push(
-            pin(opaque(disc))
+            pin(disc_canvas)
                 .x(cx - DISC_SIZE / 2.0)
                 .y(cy - DISC_SIZE / 2.0)
                 .into(),
@@ -257,20 +377,16 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
             let sy = cy + RADIUS * progress * rad.sin();
 
             let hovered = state.wheel_hover == Some(index);
-            let (message, active, _enabled) = slot_message(state, slot);
+            let (message, _active, _enabled) = slot_message(state, slot);
             let slot_btn = match message {
-                Some(msg) => round_icon_button(
-                    slot.icon,
-                    msg,
-                    SLOT_SIZE,
-                    theme::wheel_slot_style(active, hovered),
-                    true,
-                ),
+                Some(msg) => {
+                    round_icon_button(slot.icon, msg, SLOT_SIZE, theme::wedge_slot_style(), true)
+                }
                 None => round_icon_button(
                     slot.icon,
                     Message::WheelHover(None),
                     SLOT_SIZE,
-                    theme::wheel_slot_style(false, false),
+                    theme::wedge_slot_style(),
                     false,
                 ),
             };
@@ -677,8 +793,8 @@ fn round_icon_button(
     enabled: bool,
 ) -> Element<'static, Message> {
     let glyph = svg(icons::icon(icon_name))
-        .width(size * 0.5)
-        .height(size * 0.5)
+        .width(size * 0.58)
+        .height(size * 0.58)
         .style(theme::icon_style(theme::WHEEL_GLYPH))
         .opacity(if enabled { 1.0 } else { 0.3_f32 });
 

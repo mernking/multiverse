@@ -31,6 +31,9 @@ pub const WHEEL_GLYPH: Color = Color::from_rgb8(0xF5, 0xF1, 0xE8);
 pub const WHEEL_ACCENT: Color = Color::from_rgb8(0xE8, 0x8A, 0x2E);
 /// Radial wheel disc background (the pie the slots sit on)
 pub const WHEEL_DISC: Color = Color::from_rgba(0.16, 0.15, 0.14, 0.97);
+/// One pizza slice of the radial wheel (slightly lighter than the disc,
+/// separated by thin gaps showing the disc beneath)
+pub const WHEEL_SLICE: Color = Color::from_rgb8(0x42, 0x3E, 0x38);
 
 /// Default theme: light paper workspace
 pub fn theme(_state: &crate::state::AppState) -> Theme {
@@ -56,46 +59,22 @@ pub fn panel_style(_theme: &Theme) -> container::Style {
     }
 }
 
-/// Style for the round dark radial-wheel slot buttons
-pub fn wheel_slot_style(
-    active: bool,
-    hovered: bool,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme, _status| {
-        if active || hovered {
-            button::Style {
-                background: Some(Background::Color(WHEEL_ACCENT)),
-                text_color: Color::WHITE,
-                border: Border {
-                    color: Color::WHITE,
-                    width: 2.0,
-                    radius: 20.0.into(),
-                },
-                shadow: Default::default(),
-                snap: false,
-            }
-        } else {
-            button::Style {
-                background: Some(Background::Color(WHEEL_BG)),
-                text_color: WHEEL_GLYPH,
-                border: Border {
-                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.25),
-                    width: 1.0,
-                    radius: 20.0.into(),
-                },
-                shadow: iced::Shadow {
-                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.15),
-                    offset: iced::Vector::new(0.0, 2.0),
-                    blur_radius: 6.0,
-                },
-                snap: false,
-            }
-        }
+/// Style for radial-wheel wedge slots: fully transparent — the wedge
+/// slice itself (drawn on canvas beneath) carries the hover/active
+/// highlight, MorningDAW-style, instead of a circled button.
+pub fn wedge_slot_style() -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, _status| button::Style {
+        background: None,
+        text_color: WHEEL_GLYPH,
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 0.0.into(),
+        },
+        shadow: Default::default(),
+        snap: false,
     }
 }
-
-/// Style for round accent-highlighted buttons — replaced by inline styles in
-/// view.rs; kept removed to avoid dead code.
 
 /// Style for the round dark hub of the tool wheel (draggable, so it is a
 /// container rather than a button)
