@@ -31,6 +31,24 @@ pub struct AppState {
     pub palette_open: bool,
     /// Whether the radial tool wheel is expanded
     pub wheel_open: bool,
+    /// Current radial wheel level (root or a flipped-in submenu)
+    pub wheel_level: crate::message::WheelLevel,
+    /// Wheel spread animation progress (0.0 = just flipped/opened → 1.0 settled)
+    pub wheel_anim: f32,
+    /// Hovered wheel slot index (`usize::MAX` while over a leaf panel)
+    pub wheel_hover: Option<usize>,
+    /// Leaf panel currently spread beside the wheel, if any
+    pub wheel_leaf: Option<crate::message::WheelLeaf>,
+    /// Hand-drawn wobble mirror of the active preset (0.0 ruled → 1.0 sketch)
+    pub hand_drawn: f32,
+    /// Stroke-smoothing mirror of the active preset (0.0 raw → 1.0 straight)
+    pub brush_smoothing: f32,
+    /// Screen position of the floating Copic palette panel
+    pub palette_pos: (f32, f32),
+    /// In-progress Copic palette drag
+    pub palette_drag: Option<ColorDrag>,
+    /// In-progress layers-panel resize: (pointer x at press, panel width at press)
+    pub panel_resize: Option<(f32, f32)>,
     /// Screen position of the tool wheel centre
     pub wheel_pos: (f32, f32),
     /// Screen position of the color swatch
@@ -43,8 +61,6 @@ pub struct AppState {
     pub color_drag: Option<ColorDrag>,
     /// Imported images decoded for rendering, keyed by engine image id
     pub image_handles: std::collections::HashMap<uuid::Uuid, ImageEntry>,
-    /// Current tool wheel page (0 = drawing, 1 = shapes/navigation)
-    pub wheel_page: usize,
     /// Layer the user selected in the layers panel (primary selection)
     pub active_layer: Option<LayerId>,
     /// Multiple selected layers (for batch operations)
@@ -53,10 +69,8 @@ pub struct AppState {
     pub layer_search_filter: String,
     /// Layer visibility filter
     pub layer_visibility_filter: crate::message::LayerVisibilityFilter,
-    /// Layer panel width (for resizing)
+    /// Layer panel width (for resizing), clamped to 240..=420 when rendered
     pub layer_panel_width: f32,
-    /// Whether layer panel is collapsed
-    pub layer_panel_collapsed: bool,
     /// Size of the canvas area in logical pixels
     pub canvas_size: (f32, f32),
     /// Last status message shown in the title bar
@@ -183,6 +197,29 @@ impl AppState {
             .and_then(|id| doc_state.brush_engine.get_preset(id))
             .map(|preset| preset.opacity)
             .unwrap_or(1.0);
+        let hand_drawn = doc_state
+            .active_brush
+            .and_then(|id| doc_state.brush_engine.get_preset(id))
+            .map(|preset| preset.hand_drawn)
+            .unwrap_or(0.3);
+        let brush_smoothing = doc_state
+            .active_brush
+            .and_then(|id| doc_state.brush_engine.get_preset(id))
+            .map(|preset| preset.smoothing)
+            .unwrap_or(0.5);
+        // Start with the topmost layer selected so the panel opens on a
+        // real selection instead of "No layer selected".
+        let active_layer = doc_state
+            .layer_tree
+            .all_layers()
+            .into_iter()
+            .rfind(|layer| layer.id != doc_state.layer_tree.root_id())
+            .map(|layer| layer.id);
+        if let Some(layer_id) = active_layer {
+            if let Some(doc_state) = engine.document_mut(document) {
+                doc_state.active_layer = Some(layer_id);
+            }
+        }
 
         Self {
             engine,
@@ -194,19 +231,26 @@ impl AppState {
             layers_panel_open: true,
             palette_open: false,
             wheel_open: false,
-            wheel_pos: (64.0, 150.0),
-            color_pos: (16.0, 100.0),
+            wheel_level: crate::message::WheelLevel::Root,
+            wheel_anim: 1.0,
+            wheel_hover: None,
+            wheel_leaf: None,
+            hand_drawn,
+            brush_smoothing,
+            palette_pos: (88.0, 120.0),
+            palette_drag: None,
+            panel_resize: None,
+            wheel_pos: (64.0, 140.0),
+            color_pos: (20.0, 212.0),
             wheel_drag: None,
             gizmo_drag: None,
             color_drag: None,
             image_handles: std::collections::HashMap::new(),
-            wheel_page: 0,
-            active_layer: None,
+            active_layer,
             selected_layers: std::collections::HashSet::new(),
             layer_search_filter: String::new(),
             layer_visibility_filter: crate::message::LayerVisibilityFilter::All,
             layer_panel_width: 300.0,
-            layer_panel_collapsed: false,
             canvas_size: (1280.0, 800.0),
             status: String::from("Ready"),
         }

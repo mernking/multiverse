@@ -7,6 +7,7 @@ mod canvas_view;
 mod copic;
 mod icons;
 mod message;
+mod radial;
 mod state;
 mod subscription;
 mod theme;

@@ -3,23 +3,29 @@
 //! This crate provides the main application state, command dispatch,
 //! and integration between all engine subsystems.
 
-use creative_domain::{
-    DocumentId, ObjectId, LayerId, BrushId, Color, Point2, Rect, Transform2D,
-    Camera, BlendMode
-};
-use creative_canvas::{Canvas, CanvasConfig, Tool, ToolState, Viewport as CanvasViewport};
-use creative_renderer::{Renderer, RenderConfig, RenderLayer as RenderLayerType, Viewport, RenderItem};
-use creative_renderer_software::SoftwareBackend;
-use creative_input::{InputProcessor, InputConfig, PointerEvent, RawPointerEvent, RawKeyEvent};
 use creative_brushes::{BrushEngine, BrushPreset, Stroke, StrokeConfig};
-use creative_layers::LayerTree;
-use creative_selection::SelectionManager;
+use creative_canvas::{Canvas, CanvasConfig, Tool, ToolState, Viewport as CanvasViewport};
+use creative_commands::{BoxedCommand, CommandError, CommandResult};
 use creative_domain::DocumentSettings;
-use creative_storage::SelectionState as StorageSelectionState;
+use creative_domain::{
+    BlendMode, BrushId, Camera, Color, DocumentId, LayerId, ObjectId, Point2, Rect, Transform2D,
+};
+use creative_geometry::{
+    BoundingBox, Geometry, ImageGeometry, PathGeometry, PathSegment, ShapeGeometry, ShapeType,
+    StrokeStyle, TextGeometry,
+};
 use creative_history::{History, HistoryError};
-use creative_commands::{CommandResult, CommandError, BoxedCommand};
-use creative_geometry::{Geometry, ImageGeometry, PathGeometry, PathSegment, ShapeGeometry, ShapeType, TextGeometry, BoundingBox, StrokeStyle, smooth_segments};
-use creative_storage::{DocumentStorage, Document as StorageDocument, DocumentObject as StorageObject, StorageError};
+use creative_input::{InputConfig, InputProcessor, PointerEvent, RawKeyEvent, RawPointerEvent};
+use creative_layers::LayerTree;
+use creative_renderer::{
+    RenderConfig, RenderItem, RenderLayer as RenderLayerType, Renderer, Viewport,
+};
+use creative_renderer_software::SoftwareBackend;
+use creative_selection::SelectionManager;
+use creative_storage::SelectionState as StorageSelectionState;
+use creative_storage::{
+    Document as StorageDocument, DocumentObject as StorageObject, DocumentStorage, StorageError,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json;
@@ -268,7 +274,11 @@ impl Application {
     }
 
     /// Create a new document
-    pub fn create_document(&mut self, name: impl Into<String>, settings: Option<DocumentSettings>) -> Result<DocumentId, AppError> {
+    pub fn create_document(
+        &mut self,
+        name: impl Into<String>,
+        settings: Option<DocumentSettings>,
+    ) -> Result<DocumentId, AppError> {
         let doc_id = DocumentId::new();
         let mut document = StorageDocument {
             meta: creative_domain::DocumentMeta {
@@ -311,7 +321,8 @@ impl Application {
         let mut canvas = Canvas::new(doc_id, self.config.canvas_config.clone());
         canvas.set_tool(Tool::Pen);
 
-        let journal_path = std::env::temp_dir().join(format!("creative-engine-history-{}.journal", doc_id.0));
+        let journal_path =
+            std::env::temp_dir().join(format!("creative-engine-history-{}.journal", doc_id.0));
         let history = History::new(doc_id, journal_path, self.config.history_max_size);
 
         let layer_tree = LayerTree::from_layers(document.layers.clone())?;
@@ -374,7 +385,8 @@ impl Application {
             }
         }
 
-        let journal_path = std::env::temp_dir().join(format!("creative-engine-history-{}.journal", doc_id.0));
+        let journal_path =
+            std::env::temp_dir().join(format!("creative-engine-history-{}.journal", doc_id.0));
         let history = History::new(doc_id, journal_path, self.config.history_max_size);
 
         let layer_tree = LayerTree::from_layers(document.layers.clone())?;
@@ -418,7 +430,12 @@ impl Application {
     /// Sync the serialisable document model from the live canvas and layer
     /// tree, so saved files contain the actual content.
     fn sync_document_model(doc_state: &mut DocumentState) {
-        doc_state.document.layers = doc_state.layer_tree.all_layers().into_iter().cloned().collect();
+        doc_state.document.layers = doc_state
+            .layer_tree
+            .all_layers()
+            .into_iter()
+            .cloned()
+            .collect();
 
         let geometries: Vec<(ObjectId, Geometry)> = doc_state
             .canvas
@@ -459,29 +476,34 @@ impl Application {
             };
 
             doc_state.document.geometries.insert(geometry_id, geometry);
-            doc_state.document.objects.insert(object_id, StorageObject {
-                id: object_id,
-                layer_id: layer_id.unwrap_or_else(|| doc_state.layer_tree.root_id()),
-                object_type,
-                transform: Transform2D::IDENTITY,
-                style: creative_storage::ObjectStyle {
-                    fill,
-                    stroke,
-                    stroke_width,
-                    opacity: 1.0,
-                    blend_mode: BlendMode::Normal,
+            doc_state.document.objects.insert(
+                object_id,
+                StorageObject {
+                    id: object_id,
+                    layer_id: layer_id.unwrap_or_else(|| doc_state.layer_tree.root_id()),
+                    object_type,
+                    transform: Transform2D::IDENTITY,
+                    style: creative_storage::ObjectStyle {
+                        fill,
+                        stroke,
+                        stroke_width,
+                        opacity: 1.0,
+                        blend_mode: BlendMode::Normal,
+                    },
+                    geometry_id,
+                    z_index: 0,
+                    visible: true,
+                    locked: false,
                 },
-                geometry_id,
-                z_index: 0,
-                visible: true,
-                locked: false,
-            });
+            );
         }
     }
 
     /// Save a document
     pub fn save_document(&mut self, document_id: DocumentId) -> Result<(), AppError> {
-        let doc_state = self.documents.get_mut(&document_id)
+        let doc_state = self
+            .documents
+            .get_mut(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
 
         Self::sync_document_model(doc_state);
@@ -498,8 +520,14 @@ impl Application {
     }
 
     /// Save document to specific path
-    pub fn save_document_as(&mut self, document_id: DocumentId, path: &std::path::Path) -> Result<(), AppError> {
-        let doc_state = self.documents.get_mut(&document_id)
+    pub fn save_document_as(
+        &mut self,
+        document_id: DocumentId,
+        path: &std::path::Path,
+    ) -> Result<(), AppError> {
+        let doc_state = self
+            .documents
+            .get_mut(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
 
         Self::sync_document_model(doc_state);
@@ -526,8 +554,14 @@ impl Application {
     }
 
     /// Execute a command on a document
-    pub fn execute_command(&mut self, document_id: DocumentId, command: BoxedCommand) -> Result<AppCommandResult, AppError> {
-        let doc_state = self.documents.get_mut(&document_id)
+    pub fn execute_command(
+        &mut self,
+        document_id: DocumentId,
+        command: BoxedCommand,
+    ) -> Result<AppCommandResult, AppError> {
+        let doc_state = self
+            .documents
+            .get_mut(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
 
         // Execute command through history
@@ -547,7 +581,9 @@ impl Application {
 
     /// Undo the last edit
     pub fn undo(&mut self, document_id: DocumentId) -> Result<(), AppError> {
-        let doc_state = self.documents.get_mut(&document_id)
+        let doc_state = self
+            .documents
+            .get_mut(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
 
         Self::undo_edit(doc_state)?;
@@ -557,7 +593,9 @@ impl Application {
 
     /// Redo the last undone edit
     pub fn redo(&mut self, document_id: DocumentId) -> Result<(), AppError> {
-        let doc_state = self.documents.get_mut(&document_id)
+        let doc_state = self
+            .documents
+            .get_mut(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
 
         Self::redo_edit(doc_state)?;
@@ -583,13 +621,19 @@ impl Application {
             .ok_or(HistoryError::NothingToUndo)?;
 
         match &action {
-            EditAction::AddObject { object_id, layer_id, .. } => {
+            EditAction::AddObject {
+                object_id,
+                layer_id,
+                ..
+            } => {
                 let _ = doc_state.layer_tree.remove_object(*layer_id, *object_id);
                 let _ = doc_state.canvas.remove_geometry(*object_id);
             }
             EditAction::EraseObjects { objects } => {
                 for (object_id, layer_id, geometry) in objects {
-                    doc_state.canvas.add_geometry(*object_id, geometry.clone(), *layer_id);
+                    doc_state
+                        .canvas
+                        .add_geometry(*object_id, geometry.clone(), *layer_id);
                     if let Some(layer_id) = layer_id {
                         let _ = doc_state.layer_tree.add_object(*layer_id, *object_id);
                     }
@@ -597,7 +641,9 @@ impl Application {
             }
             EditAction::TransformObjects { before, .. } => {
                 for (object_id, geometry) in before {
-                    doc_state.canvas.update_geometry(*object_id, geometry.clone());
+                    doc_state
+                        .canvas
+                        .update_geometry(*object_id, geometry.clone());
                 }
             }
         }
@@ -615,8 +661,14 @@ impl Application {
             .ok_or(HistoryError::NothingToRedo)?;
 
         match &action {
-            EditAction::AddObject { object_id, layer_id, geometry } => {
-                doc_state.canvas.add_geometry(*object_id, geometry.clone(), Some(*layer_id));
+            EditAction::AddObject {
+                object_id,
+                layer_id,
+                geometry,
+            } => {
+                doc_state
+                    .canvas
+                    .add_geometry(*object_id, geometry.clone(), Some(*layer_id));
                 let _ = doc_state.layer_tree.add_object(*layer_id, *object_id);
             }
             EditAction::EraseObjects { objects } => {
@@ -629,7 +681,9 @@ impl Application {
             }
             EditAction::TransformObjects { after, .. } => {
                 for (object_id, geometry) in after {
-                    doc_state.canvas.update_geometry(*object_id, geometry.clone());
+                    doc_state
+                        .canvas
+                        .update_geometry(*object_id, geometry.clone());
                 }
             }
         }
@@ -640,9 +694,15 @@ impl Application {
     }
 
     /// Handle pointer event
-    pub fn handle_pointer_event(&mut self, document_id: DocumentId, event: PointerEvent) -> Result<(), AppError> {
+    pub fn handle_pointer_event(
+        &mut self,
+        document_id: DocumentId,
+        event: PointerEvent,
+    ) -> Result<(), AppError> {
         let (input_events, _viewport) = {
-            let doc_state = self.documents.get_mut(&document_id)
+            let doc_state = self
+                .documents
+                .get_mut(&document_id)
                 .ok_or(AppError::DocumentNotFound(document_id))?;
 
             // Convert to raw pointer event for input processor
@@ -666,7 +726,22 @@ impl Application {
                 is_primary: event.is_primary,
             };
 
-            let events = doc_state.input_processor.process_pointer_event(raw_event);
+            // The raw-event conversion drops the timestamp and the input
+            // processor re-stamps wall-clock time. Restore the caller's
+            // timestamp so brush velocity dynamics see real (or test) timing:
+            // one raw event goes in, so its normalized events share it.
+            let source_timestamp = event.timestamp;
+            let events: Vec<_> = doc_state
+                .input_processor
+                .process_pointer_event(raw_event)
+                .into_iter()
+                .map(|mut e| {
+                    if let creative_input::InputEvent::Pointer(p) = &mut e {
+                        p.timestamp = source_timestamp;
+                    }
+                    e
+                })
+                .collect();
 
             let viewport = CanvasViewport {
                 width: doc_state.renderer.config().width,
@@ -681,9 +756,15 @@ impl Application {
     }
 
     /// Handle a keyboard event through the input pipeline
-    pub fn handle_key_event(&mut self, document_id: DocumentId, raw_event: RawKeyEvent) -> Result<(), AppError> {
+    pub fn handle_key_event(
+        &mut self,
+        document_id: DocumentId,
+        raw_event: RawKeyEvent,
+    ) -> Result<(), AppError> {
         let input_events = {
-            let doc_state = self.documents.get_mut(&document_id)
+            let doc_state = self
+                .documents
+                .get_mut(&document_id)
                 .ok_or(AppError::DocumentNotFound(document_id))?;
 
             doc_state.input_processor.process_key_event(raw_event)
@@ -693,13 +774,19 @@ impl Application {
     }
 
     /// Process normalized input events with scoped document borrows
-    fn process_input_events(&mut self, document_id: DocumentId, input_events: Vec<creative_input::InputEvent>) -> Result<(), AppError> {
+    fn process_input_events(
+        &mut self,
+        document_id: DocumentId,
+        input_events: Vec<creative_input::InputEvent>,
+    ) -> Result<(), AppError> {
         // Process each input event with its own scoped document borrow
         let mut pending_events: Vec<AppEvent> = Vec::new();
         let mut pending_save = false;
 
         for input_event in input_events {
-            let mut doc_state = self.documents.get_mut(&document_id)
+            let mut doc_state = self
+                .documents
+                .get_mut(&document_id)
                 .ok_or(AppError::DocumentNotFound(document_id))?;
 
             // Viewport from the renderer configuration
@@ -711,7 +798,11 @@ impl Application {
 
             match input_event {
                 creative_input::InputEvent::Pointer(ptr_event) => {
-                    pending_events.extend(Self::handle_pointer_input(&mut doc_state, ptr_event, viewport)?);
+                    pending_events.extend(Self::handle_pointer_input(
+                        &mut doc_state,
+                        ptr_event,
+                        viewport,
+                    )?);
                 }
                 creative_input::InputEvent::Gesture(gesture) => {
                     pending_events.extend(Self::handle_gesture(&mut doc_state, gesture, viewport)?);
@@ -755,7 +846,11 @@ impl Application {
     }
 
     /// Handle a normalized pointer input event against the active tool
-    fn handle_pointer_input(doc_state: &mut DocumentState, event: creative_input::PointerEvent, viewport: CanvasViewport) -> Result<Vec<AppEvent>, AppError> {
+    fn handle_pointer_input(
+        doc_state: &mut DocumentState,
+        event: creative_input::PointerEvent,
+        viewport: CanvasViewport,
+    ) -> Result<Vec<AppEvent>, AppError> {
         let document_id = doc_state.document.meta.id;
         let mut events = Vec::new();
 
@@ -764,10 +859,20 @@ impl Application {
 
         match event.event_type {
             creative_input::PointerEventType::Down => {
-                doc_state.canvas.tool_mouse_down(event.position, viewport);
+                doc_state.canvas.tool_mouse_down(
+                    event.position,
+                    viewport,
+                    event.pressure,
+                    event.timestamp,
+                );
             }
             creative_input::PointerEventType::Move => {
-                doc_state.canvas.tool_mouse_move(event.position, viewport);
+                doc_state.canvas.tool_mouse_move(
+                    event.position,
+                    viewport,
+                    event.pressure,
+                    event.timestamp,
+                );
             }
             creative_input::PointerEventType::Up => {
                 if let Some(action) = doc_state.canvas.tool_mouse_up(event.position, viewport) {
@@ -795,48 +900,98 @@ impl Application {
                             events.push(AppEvent::SelectionChanged(document_id));
                         }
 
-                        creative_canvas::ToolAction::DrawStroke { points } => {
+                        creative_canvas::ToolAction::DrawStroke {
+                            points,
+                            pressures,
+                            timestamps,
+                        } => {
                             // The eraser removes content instead of drawing
-                            if matches!(doc_state.canvas.active_tool(), creative_canvas::Tool::Eraser) {
+                            if matches!(
+                                doc_state.canvas.active_tool(),
+                                creative_canvas::Tool::Eraser
+                            ) {
                                 events.extend(Self::erase_at_points(doc_state, &points)?);
                             } else {
-                                // Fit the raw input points into smooth cubic curves
-                                let segments = smooth_segments(&points);
-                                let mut path = PathGeometry::new();
-                                path.segments = segments;
-
-                                // Use the active brush style when available; the
-                                // tool decides the stroke finish (pen line,
-                                // grainy pencil, soft brush)
+                                // Use the active brush preset when available; it
+                                // decides width dynamics (pressure/velocity),
+                                // hand-drawn wobble, opacity and smoothing.
                                 let tool = doc_state.canvas.active_tool();
-                                let (width, color) = doc_state.active_brush
+                                let preset = doc_state
+                                    .active_brush
                                     .and_then(|id| doc_state.brush_engine.get_preset(id))
-                                    .map(|preset| (preset.base_size, preset.color))
-                                    .unwrap_or((2.0, Color::BLACK));
-
-                                let (finish, width) = match tool {
-                                    Tool::Pencil => (creative_geometry::StrokeFinish::Pencil, width * 0.7),
-                                    Tool::Brush => (creative_geometry::StrokeFinish::Brush, width * 2.0),
-                                    _ => (creative_geometry::StrokeFinish::Pen, width),
+                                    .cloned();
+                                let (width, mut color, opacity, hand_drawn) = match &preset {
+                                    Some(p) => (p.base_size, p.color, p.opacity, p.hand_drawn),
+                                    None => (2.0, Color::BLACK, 1.0, 0.0),
                                 };
+                                color.a *= opacity.clamp(0.0, 1.0);
 
-                                path.stroke = Some(StrokeStyle {
-                                    width,
-                                    color,
-                                    finish,
-                                    ..StrokeStyle::default()
-                                });
+                                let mut path = PathGeometry::new();
+                                // Real-brush variable width applies to the Pen
+                                // finish; Pencil/Brush keep their centreline
+                                // finishes (grain / soft underlay) but still get
+                                // the hand-drawn wobble.
+                                let variable = tool == Tool::Pen
+                                    && preset
+                                        .as_ref()
+                                        .map(|p| p.has_variable_width())
+                                        .unwrap_or(false);
+                                if variable {
+                                    let preset = preset.as_ref().expect("variable implies preset");
+                                    let velocities =
+                                        Self::normalized_velocities(&points, &timestamps);
+                                    let widths = creative_brushes::stroke_widths(
+                                        preset,
+                                        &pressures,
+                                        &velocities,
+                                    );
+                                    let wobbled =
+                                        creative_geometry::hand_drawn_points(&points, hand_drawn);
+                                    path.segments = creative_geometry::stroke_outline_segments(
+                                        &wobbled, &widths,
+                                    );
+                                    path.fill = Some(color);
+                                    path.stroke = None;
+                                } else {
+                                    // Fit the raw input points into smooth cubic
+                                    // curves, loosened by the hand-drawn setting
+                                    path.segments =
+                                        creative_geometry::hand_drawn_segments(&points, hand_drawn);
+                                    let (finish, width) = match tool {
+                                        Tool::Pencil => {
+                                            (creative_geometry::StrokeFinish::Pencil, width * 0.7)
+                                        }
+                                        Tool::Brush => {
+                                            (creative_geometry::StrokeFinish::Brush, width * 2.0)
+                                        }
+                                        _ => (creative_geometry::StrokeFinish::Pen, width),
+                                    };
+                                    path.stroke = Some(StrokeStyle {
+                                        width,
+                                        color,
+                                        finish,
+                                        ..StrokeStyle::default()
+                                    });
+                                }
 
                                 let (layer_id, layer_events) = Self::get_active_layer(doc_state)?;
                                 events.extend(layer_events);
 
                                 let object_id = ObjectId::new();
                                 let geometry = Geometry::Path(path);
-                                doc_state.canvas.add_geometry(object_id, geometry.clone(), Some(layer_id));
+                                doc_state.canvas.add_geometry(
+                                    object_id,
+                                    geometry.clone(),
+                                    Some(layer_id),
+                                );
                                 doc_state.layer_tree.add_object(layer_id, object_id)?;
                                 Self::record_edit(
                                     doc_state,
-                                    EditAction::AddObject { object_id, layer_id, geometry },
+                                    EditAction::AddObject {
+                                        object_id,
+                                        layer_id,
+                                        geometry,
+                                    },
                                 );
                                 doc_state.modified = true;
 
@@ -845,12 +1000,19 @@ impl Application {
                             }
                         }
 
-                        creative_canvas::ToolAction::CreateShape { shape_type, rect, start, end } => {
-                            let mut geometry = Self::create_shape_geometry(shape_type, rect, start, end);
+                        creative_canvas::ToolAction::CreateShape {
+                            shape_type,
+                            rect,
+                            start,
+                            end,
+                        } => {
+                            let mut geometry =
+                                Self::create_shape_geometry(shape_type, rect, start, end);
 
                             // Shapes respond to the active brush: same colour
                             // and width as the pen/pencil/brush would use
-                            let (width, color) = doc_state.active_brush
+                            let (width, color) = doc_state
+                                .active_brush
                                 .and_then(|id| doc_state.brush_engine.get_preset(id))
                                 .map(|preset| (preset.base_size, preset.color))
                                 .unwrap_or((2.0, Color::BLACK));
@@ -869,11 +1031,19 @@ impl Application {
                             events.extend(layer_events);
 
                             let object_id = ObjectId::new();
-                            doc_state.canvas.add_geometry(object_id, geometry.clone(), Some(layer_id));
+                            doc_state.canvas.add_geometry(
+                                object_id,
+                                geometry.clone(),
+                                Some(layer_id),
+                            );
                             doc_state.layer_tree.add_object(layer_id, object_id)?;
                             Self::record_edit(
                                 doc_state,
-                                EditAction::AddObject { object_id, layer_id, geometry },
+                                EditAction::AddObject {
+                                    object_id,
+                                    layer_id,
+                                    geometry,
+                                },
                             );
                             doc_state.modified = true;
 
@@ -889,8 +1059,15 @@ impl Application {
                             // Eyedropper: apply the sampled colour to the
                             // active brush so the next strokes use it
                             if let Some(color) = color {
+                                // Colour identity only: alpha comes from the
+                                // brush's own opacity setting, so picking a
+                                // translucent stroke and repainting does not
+                                // compound-fade the colour every cycle.
+                                let color = Color::new(color.r, color.g, color.b, 1.0);
                                 if let Some(brush_id) = doc_state.active_brush {
-                                    if let Some(preset) = doc_state.brush_engine.get_preset_mut(brush_id) {
+                                    if let Some(preset) =
+                                        doc_state.brush_engine.get_preset_mut(brush_id)
+                                    {
                                         preset.color = color;
                                     }
                                 }
@@ -909,7 +1086,11 @@ impl Application {
     }
 
     /// Handle gesture input
-    fn handle_gesture(doc_state: &mut DocumentState, gesture: creative_input::GestureEvent, viewport: CanvasViewport) -> Result<Vec<AppEvent>, AppError> {
+    fn handle_gesture(
+        doc_state: &mut DocumentState,
+        gesture: creative_input::GestureEvent,
+        viewport: CanvasViewport,
+    ) -> Result<Vec<AppEvent>, AppError> {
         let document_id = doc_state.document.meta.id;
         match gesture {
             creative_input::GestureEvent::Pan { delta, velocity: _ } => {
@@ -934,13 +1115,19 @@ impl Application {
             creative_input::GestureEvent::Rotate { angle, center } => {
                 doc_state.canvas.rotate_at(angle, center, viewport);
             }
-            creative_input::GestureEvent::Tap { count: _, position: _ } => {
+            creative_input::GestureEvent::Tap {
+                count: _,
+                position: _,
+            } => {
                 // Tap handled by pointer events
             }
             creative_input::GestureEvent::LongPress { position: _ } => {
                 // Long press handled by pointer events
             }
-            creative_input::GestureEvent::Swipe { velocity: _, direction: _ } => {
+            creative_input::GestureEvent::Swipe {
+                velocity: _,
+                direction: _,
+            } => {
                 // Could implement swipe navigation
             }
         }
@@ -948,7 +1135,10 @@ impl Application {
     }
 
     /// Handle key input
-    fn handle_key(doc_state: &mut DocumentState, event: creative_input::KeyEvent) -> Result<(Vec<AppEvent>, bool), AppError> {
+    fn handle_key(
+        doc_state: &mut DocumentState,
+        event: creative_input::KeyEvent,
+    ) -> Result<(Vec<AppEvent>, bool), AppError> {
         let document_id = doc_state.document.meta.id;
         let mut events = Vec::new();
         let mut save = false;
@@ -975,58 +1165,64 @@ impl Application {
 
         // Handle keyboard shortcuts
         match event.key {
-                creative_input::Key::Character('z') if event.modifiers.ctrl && !event.modifiers.shift => {
-                    Self::undo_edit(doc_state)?;
-                    events.push(AppEvent::DocumentModified(document_id));
+            creative_input::Key::Character('z')
+                if event.modifiers.ctrl && !event.modifiers.shift =>
+            {
+                Self::undo_edit(doc_state)?;
+                events.push(AppEvent::DocumentModified(document_id));
+            }
+            creative_input::Key::Character('z')
+                if event.modifiers.ctrl && event.modifiers.shift =>
+            {
+                Self::redo_edit(doc_state)?;
+                events.push(AppEvent::DocumentModified(document_id));
+            }
+            creative_input::Key::Character('s') if event.modifiers.ctrl => {
+                save = true;
+            }
+            creative_input::Key::Character('a') if event.modifiers.ctrl => {
+                let geometries: HashMap<ObjectId, (BoundingBox, Transform2D)> = doc_state
+                    .canvas
+                    .geometries()
+                    .iter()
+                    .map(|(id, geom)| {
+                        let bbox = geom.bounding_box();
+                        let geometry_bbox = BoundingBox::new(bbox.min, bbox.max);
+                        (*id, (geometry_bbox, geom.transform()))
+                    })
+                    .collect();
+                doc_state.selection.select_all(&geometries);
+                for id in doc_state.selection.selected_ids() {
+                    doc_state.canvas.select_object(id, true);
                 }
-                creative_input::Key::Character('z') if event.modifiers.ctrl && event.modifiers.shift => {
-                    Self::redo_edit(doc_state)?;
-                    events.push(AppEvent::DocumentModified(document_id));
-                }
-                creative_input::Key::Character('s') if event.modifiers.ctrl => {
-                    save = true;
-                }
-                creative_input::Key::Character('a') if event.modifiers.ctrl => {
-                    let geometries: HashMap<ObjectId, (BoundingBox, Transform2D)> = doc_state.canvas.geometries()
-                        .iter()
-                        .map(|(id, geom)| {
-                            let bbox = geom.bounding_box();
-                            let geometry_bbox = BoundingBox::new(bbox.min, bbox.max);
-                            (*id, (geometry_bbox, geom.transform()))
-                        })
-                        .collect();
-                    doc_state.selection.select_all(&geometries);
-                    for id in doc_state.selection.selected_ids() {
-                        doc_state.canvas.select_object(id, true);
-                    }
-                    events.push(AppEvent::SelectionChanged(document_id));
-                }
-                creative_input::Key::Escape => {
-                    doc_state.canvas.deselect_all();
-                    doc_state.selection.deselect_all();
-                    events.push(AppEvent::SelectionChanged(document_id));
-                }
-                creative_input::Key::Delete => {
-                    // Delete selected objects
-                    let selected = doc_state.selection.selected_ids();
-                    for obj_id in selected {
-                        doc_state.canvas.remove_geometry(obj_id);
-                        doc_state.canvas.remove_object_layer(obj_id);
-                        // Remove from layer tree
-                        for layer_id in doc_state.layer_tree.render_order() {
-                            if let Some(layer) = doc_state.layer_tree.get_layer(*layer_id) {
-                                if layer.object_ids.contains(&obj_id) {
-                                    doc_state.layer_tree.remove_object(*layer_id, obj_id)?;
-                                    break;
-                                }
+                events.push(AppEvent::SelectionChanged(document_id));
+            }
+            creative_input::Key::Escape => {
+                doc_state.canvas.deselect_all();
+                doc_state.selection.deselect_all();
+                events.push(AppEvent::SelectionChanged(document_id));
+            }
+            creative_input::Key::Delete => {
+                // Delete selected objects
+                let selected = doc_state.selection.selected_ids();
+                for obj_id in selected {
+                    doc_state.canvas.remove_geometry(obj_id);
+                    doc_state.canvas.remove_object_layer(obj_id);
+                    // Remove from layer tree
+                    for layer_id in doc_state.layer_tree.render_order() {
+                        if let Some(layer) = doc_state.layer_tree.get_layer(*layer_id) {
+                            if layer.object_ids.contains(&obj_id) {
+                                doc_state.layer_tree.remove_object(*layer_id, obj_id)?;
+                                break;
                             }
                         }
-                        doc_state.modified = true;
-                        events.push(AppEvent::ObjectDeleted(document_id, obj_id));
                     }
-                    events.push(AppEvent::DocumentModified(document_id));
+                    doc_state.modified = true;
+                    events.push(AppEvent::ObjectDeleted(document_id, obj_id));
                 }
-                _ => {}
+                events.push(AppEvent::DocumentModified(document_id));
+            }
+            _ => {}
         }
         Ok((events, save))
     }
@@ -1034,16 +1230,16 @@ impl Application {
     /// Start a transform gesture on the current selection: capture the
     /// selected geometries so ending the gesture can record an undo
     pub fn begin_selection_transform(&mut self, document_id: DocumentId) -> Result<(), AppError> {
-        let doc_state = self.documents.get_mut(&document_id)
+        let doc_state = self
+            .documents
+            .get_mut(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
 
         let before = doc_state
             .canvas
             .selected_objects()
             .iter()
-            .filter_map(|id| {
-                doc_state.canvas.get_geometry(*id).map(|g| (*id, g.clone()))
-            })
+            .filter_map(|id| doc_state.canvas.get_geometry(*id).map(|g| (*id, g.clone())))
             .collect();
         doc_state.pending_transform = Some(before);
         Ok(())
@@ -1051,8 +1247,14 @@ impl Application {
 
     /// Apply a world-space transform to the current selection (bakes into
     /// the geometry data; call within a begin/end pair for undo support)
-    pub fn apply_selection_transform(&mut self, document_id: DocumentId, transform: Transform2D) -> Result<(), AppError> {
-        let doc_state = self.documents.get_mut(&document_id)
+    pub fn apply_selection_transform(
+        &mut self,
+        document_id: DocumentId,
+        transform: Transform2D,
+    ) -> Result<(), AppError> {
+        let doc_state = self
+            .documents
+            .get_mut(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
 
         doc_state.canvas.transform_selected(&transform);
@@ -1063,7 +1265,9 @@ impl Application {
     /// Finish a transform gesture: record an undo action when the
     /// geometries actually changed
     pub fn end_selection_transform(&mut self, document_id: DocumentId) -> Result<(), AppError> {
-        let doc_state = self.documents.get_mut(&document_id)
+        let doc_state = self
+            .documents
+            .get_mut(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
 
         let Some(before) = doc_state.pending_transform.take() else {
@@ -1071,26 +1275,24 @@ impl Application {
         };
         let after: Vec<(ObjectId, Geometry)> = before
             .iter()
-            .filter_map(|(id, _)| {
-                doc_state.canvas.get_geometry(*id).map(|g| (*id, g.clone()))
-            })
+            .filter_map(|(id, _)| doc_state.canvas.get_geometry(*id).map(|g| (*id, g.clone())))
             .collect();
         let changed = before.len() != after.len()
-            || before.iter().zip(after.iter()).any(|((_, b), (_, a))| {
-                b.bounding_box() != a.bounding_box()
-            });
+            || before
+                .iter()
+                .zip(after.iter())
+                .any(|((_, b), (_, a))| b.bounding_box() != a.bounding_box());
         if changed {
-            Self::record_edit(
-                doc_state,
-                EditAction::TransformObjects { before, after },
-            );
+            Self::record_edit(doc_state, EditAction::TransformObjects { before, after });
         }
         Ok(())
     }
 
     /// Union bounding box of the current selection (world space)
     pub fn selection_bounds(&self, document_id: DocumentId) -> Result<Option<Rect>, AppError> {
-        let doc_state = self.documents.get(&document_id)
+        let doc_state = self
+            .documents
+            .get(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
         Ok(doc_state.canvas.selection_bounds())
     }
@@ -1105,18 +1307,26 @@ impl Application {
         image_id: uuid::Uuid,
         rect: Rect,
     ) -> Result<ObjectId, AppError> {
-        let doc_state = self.documents.get_mut(&document_id)
+        let doc_state = self
+            .documents
+            .get_mut(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
 
         let (layer_id, layer_events) = Self::get_active_layer(doc_state)?;
 
         let object_id = ObjectId::new();
         let geometry = Geometry::Image(ImageGeometry::new(image_id, rect));
-        doc_state.canvas.add_geometry(object_id, geometry.clone(), Some(layer_id));
+        doc_state
+            .canvas
+            .add_geometry(object_id, geometry.clone(), Some(layer_id));
         doc_state.layer_tree.add_object(layer_id, object_id)?;
         Self::record_edit(
             doc_state,
-            EditAction::AddObject { object_id, layer_id, geometry },
+            EditAction::AddObject {
+                object_id,
+                layer_id,
+                geometry,
+            },
         );
         doc_state.modified = true;
 
@@ -1153,7 +1363,8 @@ impl Application {
 
         // Text takes the active brush colour; its size scales with the
         // brush width (clamped so tiny brushes still give readable text)
-        let (width, color) = doc_state.active_brush
+        let (width, color) = doc_state
+            .active_brush
             .and_then(|id| doc_state.brush_engine.get_preset(id))
             .map(|preset| (preset.base_size, preset.color))
             .unwrap_or((2.0, Color::BLACK));
@@ -1167,11 +1378,17 @@ impl Application {
 
         let object_id = ObjectId::new();
         let geometry = Geometry::Text(text);
-        doc_state.canvas.add_geometry(object_id, geometry.clone(), Some(layer_id));
+        doc_state
+            .canvas
+            .add_geometry(object_id, geometry.clone(), Some(layer_id));
         doc_state.layer_tree.add_object(layer_id, object_id)?;
         Self::record_edit(
             doc_state,
-            EditAction::AddObject { object_id, layer_id, geometry },
+            EditAction::AddObject {
+                object_id,
+                layer_id,
+                geometry,
+            },
         );
         doc_state.modified = true;
 
@@ -1217,9 +1434,11 @@ impl Application {
             creative_canvas::ShapeTool::Path => {
                 let mut path = PathGeometry::new();
                 path.segments.push(PathSegment::MoveTo(rect.min));
-                path.segments.push(PathSegment::LineTo(Point2::new(rect.max.x, rect.min.y)));
+                path.segments
+                    .push(PathSegment::LineTo(Point2::new(rect.max.x, rect.min.y)));
                 path.segments.push(PathSegment::LineTo(rect.max));
-                path.segments.push(PathSegment::LineTo(Point2::new(rect.min.x, rect.max.y)));
+                path.segments
+                    .push(PathSegment::LineTo(Point2::new(rect.min.x, rect.max.y)));
                 path.segments.push(PathSegment::ClosePath);
                 Geometry::Path(path)
             }
@@ -1227,7 +1446,9 @@ impl Application {
     }
 
     /// Get active layer ID (create one if none exists)
-    fn get_active_layer(doc_state: &mut DocumentState) -> Result<(LayerId, Vec<AppEvent>), AppError> {
+    fn get_active_layer(
+        doc_state: &mut DocumentState,
+    ) -> Result<(LayerId, Vec<AppEvent>), AppError> {
         let document_id = doc_state.document.meta.id;
 
         // Prefer the layer the user selected in the layers panel
@@ -1245,7 +1466,9 @@ impl Application {
             Ok((*layer_id, Vec::new()))
         } else {
             // Create a default layer with a unique sequential name
-            let layer_id = doc_state.layer_tree.add_layer(root, Self::unique_layer_name(doc_state))?;
+            let layer_id = doc_state
+                .layer_tree
+                .add_layer(root, Self::unique_layer_name(doc_state))?;
             Ok((layer_id, vec![AppEvent::LayerAdded(document_id, layer_id)]))
         }
     }
@@ -1269,10 +1492,21 @@ impl Application {
     }
 
     /// Set the layer new content is added to
-    pub fn set_active_layer(&mut self, document_id: DocumentId, layer_id: LayerId) -> Result<(), AppError> {
-        let doc_state = self.documents.get_mut(&document_id)
+    pub fn set_active_layer(
+        &mut self,
+        document_id: DocumentId,
+        layer_id: LayerId,
+    ) -> Result<(), AppError> {
+        let doc_state = self
+            .documents
+            .get_mut(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
-        doc_state.layer_tree.get_layer(layer_id).ok_or(AppError::LayerError(creative_layers::LayerError::NotFound(layer_id)))?;
+        doc_state
+            .layer_tree
+            .get_layer(layer_id)
+            .ok_or(AppError::LayerError(creative_layers::LayerError::NotFound(
+                layer_id,
+            )))?;
         doc_state.active_layer = Some(layer_id);
         Ok(())
     }
@@ -1282,9 +1516,33 @@ impl Application {
     /// Samples along the polyline and deletes every object hit. Objects are
     /// removed from the canvas and from their layer (whole-object erase;
     /// partial vector slicing is a later feature).
-    fn erase_at_points(doc_state: &mut DocumentState, points: &[Point2]) -> Result<Vec<AppEvent>, AppError> {
+    /// Per-point speed normalized to `0.0..=1.0` (still → fast), from the
+    /// stroke samples' world positions and timestamps. 1200 world
+    /// units/second counts as full speed — fast enough that ordinary
+    /// flicks register, slow enough that deliberate lines stay calm.
+    fn normalized_velocities(points: &[Point2], timestamps: &[u64]) -> Vec<f32> {
+        (0..points.len())
+            .map(|i| {
+                if i == 0 || i >= timestamps.len() {
+                    return 0.0;
+                }
+                let dt_ms = timestamps[i].saturating_sub(timestamps[i - 1]);
+                if dt_ms == 0 {
+                    return 0.0;
+                }
+                let dist = points[i].distance_to(points[i - 1]);
+                ((dist / dt_ms as f64) * 1000.0 / 1200.0).clamp(0.0, 1.0) as f32
+            })
+            .collect()
+    }
+
+    fn erase_at_points(
+        doc_state: &mut DocumentState,
+        points: &[Point2],
+    ) -> Result<Vec<AppEvent>, AppError> {
         let document_id = doc_state.document.meta.id;
-        let radius = doc_state.active_brush
+        let radius = doc_state
+            .active_brush
             .and_then(|id| doc_state.brush_engine.get_preset(id))
             .map(|preset| preset.base_size as f64 / 2.0)
             .unwrap_or(2.0);
@@ -1338,10 +1596,13 @@ impl Application {
     /// Check and trigger autosave
     pub fn check_autosave(&mut self, document_id: DocumentId) -> Result<(), AppError> {
         let should_autosave = {
-            let doc_state = self.documents.get(&document_id)
+            let doc_state = self
+                .documents
+                .get(&document_id)
                 .ok_or(AppError::DocumentNotFound(document_id))?;
 
-            doc_state.modified && doc_state.last_autosave.elapsed().as_secs() >= self.config.autosave_interval_secs
+            doc_state.modified
+                && doc_state.last_autosave.elapsed().as_secs() >= self.config.autosave_interval_secs
         };
 
         if should_autosave {
@@ -1357,8 +1618,13 @@ impl Application {
     }
 
     /// Render a document
-    pub fn render(&mut self, document_id: DocumentId) -> Result<creative_renderer::RenderStats, AppError> {
-        let doc_state = self.documents.get_mut(&document_id)
+    pub fn render(
+        &mut self,
+        document_id: DocumentId,
+    ) -> Result<creative_renderer::RenderStats, AppError> {
+        let doc_state = self
+            .documents
+            .get_mut(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
 
         // Build render items from canvas geometries
@@ -1371,13 +1637,23 @@ impl Application {
         let mut object_to_layer = HashMap::new();
         for layer in &render_layers {
             for obj_id in &layer.object_ids {
-                object_to_layer.insert(*obj_id, (layer.visible, layer.opacity, layer.blend_mode, layer.world_transform, layer.locked));
+                object_to_layer.insert(
+                    *obj_id,
+                    (
+                        layer.visible,
+                        layer.opacity,
+                        layer.blend_mode,
+                        layer.world_transform,
+                        layer.locked,
+                    ),
+                );
             }
         }
 
         for (object_id, geometry) in doc_state.canvas.geometries() {
             // Check if object is on a visible layer
-            let (visible, opacity, blend_mode, world_transform, _locked) = object_to_layer.get(object_id)
+            let (visible, opacity, blend_mode, world_transform, _locked) = object_to_layer
+                .get(object_id)
                 .copied()
                 .unwrap_or((true, 1.0, BlendMode::Normal, Transform2D::IDENTITY, false));
 
@@ -1434,8 +1710,16 @@ impl Application {
     }
 
     /// Resize renderer viewport
-    pub fn resize(&mut self, document_id: DocumentId, width: u32, height: u32, scale_factor: f32) -> Result<(), AppError> {
-        let doc_state = self.documents.get_mut(&document_id)
+    pub fn resize(
+        &mut self,
+        document_id: DocumentId,
+        width: u32,
+        height: u32,
+        scale_factor: f32,
+    ) -> Result<(), AppError> {
+        let doc_state = self
+            .documents
+            .get_mut(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
 
         doc_state.renderer.resize(width, height, scale_factor)?;
@@ -1446,7 +1730,9 @@ impl Application {
 
     /// Set active tool
     pub fn set_tool(&mut self, document_id: DocumentId, tool: Tool) -> Result<(), AppError> {
-        let doc_state = self.documents.get_mut(&document_id)
+        let doc_state = self
+            .documents
+            .get_mut(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
 
         doc_state.canvas.state_mut().active_tool = tool;
@@ -1457,18 +1743,72 @@ impl Application {
     }
 
     /// Set active brush
-    pub fn set_brush(&mut self, document_id: DocumentId, brush_id: BrushId) -> Result<(), AppError> {
-        let doc_state = self.documents.get_mut(&document_id)
+    pub fn set_brush(
+        &mut self,
+        document_id: DocumentId,
+        brush_id: BrushId,
+    ) -> Result<(), AppError> {
+        let doc_state = self
+            .documents
+            .get_mut(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
 
         doc_state.brush_engine.set_brush(brush_id)?;
         doc_state.active_brush = Some(brush_id);
+        // The preset's smoothing drives the canvas live stroke filter, so
+        // switching brushes changes how the next stroke feels.
+        if let Some(preset) = doc_state.brush_engine.get_preset(brush_id) {
+            let smoothing = preset.smoothing;
+            doc_state.canvas.set_stroke_smoothing(smoothing);
+        }
+        Ok(())
+    }
+
+    /// Update the hand-drawn wobble of the active brush (0.0 ruled → 1.0 loose sketch)
+    pub fn set_brush_hand_drawn(
+        &mut self,
+        document_id: DocumentId,
+        amount: f32,
+    ) -> Result<(), AppError> {
+        let doc_state = self
+            .documents
+            .get_mut(&document_id)
+            .ok_or(AppError::DocumentNotFound(document_id))?;
+
+        if let Some(brush_id) = doc_state.active_brush {
+            if let Some(preset) = doc_state.brush_engine.get_preset_mut(brush_id) {
+                preset.hand_drawn = amount.clamp(0.0, 1.0);
+            }
+        }
+        Ok(())
+    }
+
+    /// Update stroke smoothing of the active brush (0.0 raw → 1.0 very straight)
+    pub fn set_brush_smoothing(
+        &mut self,
+        document_id: DocumentId,
+        smoothing: f32,
+    ) -> Result<(), AppError> {
+        let doc_state = self
+            .documents
+            .get_mut(&document_id)
+            .ok_or(AppError::DocumentNotFound(document_id))?;
+
+        let smoothing = smoothing.clamp(0.0, 1.0);
+        if let Some(brush_id) = doc_state.active_brush {
+            if let Some(preset) = doc_state.brush_engine.get_preset_mut(brush_id) {
+                preset.smoothing = smoothing;
+            }
+        }
+        doc_state.canvas.set_stroke_smoothing(smoothing);
         Ok(())
     }
 
     /// Update the size of the active brush
     pub fn set_brush_size(&mut self, document_id: DocumentId, size: f32) -> Result<(), AppError> {
-        let doc_state = self.documents.get_mut(&document_id)
+        let doc_state = self
+            .documents
+            .get_mut(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
 
         if let Some(brush_id) = doc_state.active_brush {
@@ -1480,8 +1820,14 @@ impl Application {
     }
 
     /// Update the colour of the active brush
-    pub fn set_brush_color(&mut self, document_id: DocumentId, color: Color) -> Result<(), AppError> {
-        let doc_state = self.documents.get_mut(&document_id)
+    pub fn set_brush_color(
+        &mut self,
+        document_id: DocumentId,
+        color: Color,
+    ) -> Result<(), AppError> {
+        let doc_state = self
+            .documents
+            .get_mut(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
 
         if let Some(brush_id) = doc_state.active_brush {
@@ -1493,8 +1839,14 @@ impl Application {
     }
 
     /// Update the opacity of the active brush
-    pub fn set_brush_opacity(&mut self, document_id: DocumentId, opacity: f32) -> Result<(), AppError> {
-        let doc_state = self.documents.get_mut(&document_id)
+    pub fn set_brush_opacity(
+        &mut self,
+        document_id: DocumentId,
+        opacity: f32,
+    ) -> Result<(), AppError> {
+        let doc_state = self
+            .documents
+            .get_mut(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
 
         if let Some(brush_id) = doc_state.active_brush {
@@ -1507,7 +1859,9 @@ impl Application {
 
     /// Get list of available brushes
     pub fn list_brushes(&self, document_id: DocumentId) -> Result<Vec<&BrushPreset>, AppError> {
-        let doc_state = self.documents.get(&document_id)
+        let doc_state = self
+            .documents
+            .get(&document_id)
             .ok_or(AppError::DocumentNotFound(document_id))?;
 
         Ok(doc_state.brush_engine.list_presets())
@@ -1519,7 +1873,10 @@ impl Application {
         let doc_ids: Vec<_> = self.documents.keys().copied().collect();
         for doc_id in doc_ids {
             if let Some(doc_state) = self.documents.get(&doc_id) {
-                if doc_state.modified && doc_state.last_autosave.elapsed().as_secs() >= self.config.autosave_interval_secs {
+                if doc_state.modified
+                    && doc_state.last_autosave.elapsed().as_secs()
+                        >= self.config.autosave_interval_secs
+                {
                     // Try to autosave
                     if let Err(e) = self.save_document(doc_id) {
                         warn!("Autosave failed for document {}: {}", doc_id, e);

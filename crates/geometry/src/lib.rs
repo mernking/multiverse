@@ -58,17 +58,29 @@ impl BoundingBox {
         Some(Self::new(min, max))
     }
 
-    pub fn width(&self) -> f64 { self.max.x - self.min.x }
-    pub fn height(&self) -> f64 { self.max.y - self.min.y }
+    pub fn width(&self) -> f64 {
+        self.max.x - self.min.x
+    }
+    pub fn height(&self) -> f64 {
+        self.max.y - self.min.y
+    }
     pub fn center(&self) -> Point2 {
-        Point2::new((self.min.x + self.max.x) * 0.5, (self.min.y + self.max.y) * 0.5)
+        Point2::new(
+            (self.min.x + self.max.x) * 0.5,
+            (self.min.y + self.max.y) * 0.5,
+        )
     }
     pub fn contains(&self, point: Point2) -> bool {
-        point.x >= self.min.x && point.x <= self.max.x && point.y >= self.min.y && point.y <= self.max.y
+        point.x >= self.min.x
+            && point.x <= self.max.x
+            && point.y >= self.min.y
+            && point.y <= self.max.y
     }
     pub fn intersects(&self, other: BoundingBox) -> bool {
-        self.min.x <= other.max.x && self.max.x >= other.min.x &&
-        self.min.y <= other.max.y && self.max.y >= other.min.y
+        self.min.x <= other.max.x
+            && self.max.x >= other.min.x
+            && self.min.y <= other.max.y
+            && self.max.y >= other.min.y
     }
     pub fn union(&self, other: BoundingBox) -> BoundingBox {
         BoundingBox::new(
@@ -141,10 +153,18 @@ pub enum StrokeFinish {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum StrokeCap { Butt, Round, Square }
+pub enum StrokeCap {
+    Butt,
+    Round,
+    Square,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum StrokeJoin { Miter, Round, Bevel }
+pub enum StrokeJoin {
+    Miter,
+    Round,
+    Bevel,
+}
 
 /// Geometry types
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -241,8 +261,7 @@ impl Geometry {
                     if let Some(first) = mapped.next() {
                         path.segments.push(PathSegment::MoveTo(first));
                     }
-                    path.segments
-                        .extend(mapped.map(PathSegment::LineTo));
+                    path.segments.extend(mapped.map(PathSegment::LineTo));
                     path.segments.push(PathSegment::ClosePath);
                     *self = Geometry::Path(path);
                 }
@@ -272,7 +291,10 @@ impl Geometry {
 
 /// Outline corner points of a shape (used when baking non-axis-aligned
 /// transforms, which convert shapes into paths)
-fn outline_points(shape_type: ShapeType, rect: creative_domain::Rect) -> Vec<creative_domain::Point2> {
+fn outline_points(
+    shape_type: ShapeType,
+    rect: creative_domain::Rect,
+) -> Vec<creative_domain::Point2> {
     use std::f64::consts::TAU;
     let min = rect.min;
     let max = rect.max;
@@ -291,10 +313,7 @@ fn outline_points(shape_type: ShapeType, rect: creative_domain::Rect) -> Vec<cre
             (0..24)
                 .map(|i| {
                     let angle = TAU * i as f64 / 24.0;
-                    creative_domain::Point2::new(
-                        cx + rx * angle.cos(),
-                        cy + ry * angle.sin(),
-                    )
+                    creative_domain::Point2::new(cx + rx * angle.cos(), cy + ry * angle.sin())
                 })
                 .collect()
         }
@@ -307,7 +326,10 @@ fn outline_points(shape_type: ShapeType, rect: creative_domain::Rect) -> Vec<cre
             (0..sides as usize)
                 .map(|i| {
                     let angle = -std::f64::consts::FRAC_PI_2 + TAU * i as f64 / sides as f64;
-                    creative_domain::Point2::new(cx + radius * angle.cos(), cy + radius * angle.sin())
+                    creative_domain::Point2::new(
+                        cx + radius * angle.cos(),
+                        cy + radius * angle.sin(),
+                    )
                 })
                 .collect()
         }
@@ -355,23 +377,177 @@ pub fn smooth_segments(points: &[Point2]) -> Vec<PathSegment> {
     // control points multiplies tangents by 1/3.
     let mut index = 0;
     while index + 1 < points.len() {
-        let p0 = if index == 0 { points[0] } else { points[index - 1] };
+        let p0 = if index == 0 {
+            points[0]
+        } else {
+            points[index - 1]
+        };
         let p1 = points[index];
         let p2 = points[index + 1];
-        let p3 = if index + 2 < points.len() { points[index + 2] } else { p2 };
+        let p3 = if index + 2 < points.len() {
+            points[index + 2]
+        } else {
+            p2
+        };
 
-        let c1 = Point2::new(
-            p1.x + (p2.x - p0.x) / 6.0,
-            p1.y + (p2.y - p0.y) / 6.0,
-        );
-        let c2 = Point2::new(
-            p2.x - (p3.x - p1.x) / 6.0,
-            p2.y - (p3.y - p1.y) / 6.0,
-        );
+        let c1 = Point2::new(p1.x + (p2.x - p0.x) / 6.0, p1.y + (p2.y - p0.y) / 6.0);
+        let c2 = Point2::new(p2.x - (p3.x - p1.x) / 6.0, p2.y - (p3.y - p1.y) / 6.0);
         segments.push(PathSegment::CubicTo(c1, c2, p2));
         index += 1;
     }
 
+    segments
+}
+
+/// Deterministic pseudo-noise in `[-1, 1]` for hand-drawn wobble.
+///
+/// Seeded by point index and quantized position, so the same stroke always
+/// wobbles the same way: the live preview and the committed stroke agree,
+/// and re-rendering never makes a line crawl.
+fn wobble_noise(index: usize, point: Point2) -> f64 {
+    let mut h = (index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    h ^= ((point.x * 4.0).round() as i64 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    h ^= ((point.y * 4.0).round() as i64 as u64).wrapping_mul(0x1656_667B_19E3_7799);
+    // SplitMix64 finalizer
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94D0_49BB_1331_11EB);
+    h ^= h >> 31;
+    (h as f64 / u64::MAX as f64) * 2.0 - 1.0
+}
+
+/// Offset the interior points of a polyline with a small, deterministic
+/// perpendicular wobble so it reads as drawn by hand instead of ruled.
+///
+/// Endpoints stay exact (a hand-drawn line still starts and ends where the
+/// user put it down). Long segments are subdivided first, so even a
+/// two-point straight drag gains a gentle human unevenness.
+/// `amount` is `0.0` (perfectly straight/smooth) to `1.0` (very loose sketch).
+pub fn hand_drawn_points(points: &[Point2], amount: f32) -> Vec<Point2> {
+    let amount = amount.clamp(0.0, 1.0) as f64;
+    if amount <= 0.0 || points.len() < 2 {
+        return points.to_vec();
+    }
+
+    // Subdivide long segments so wobble has somewhere to act.
+    let mut dense: Vec<Point2> = Vec::with_capacity(points.len() * 2);
+    dense.push(points[0]);
+    for pair in points.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let len = a.distance_to(b);
+        let steps = (len / 24.0).floor() as usize;
+        for s in 1..=steps {
+            let t = s as f64 / (steps + 1) as f64;
+            dense.push(Point2::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
+        }
+        dense.push(b);
+    }
+
+    let mut out = Vec::with_capacity(dense.len());
+    for (i, p) in dense.iter().enumerate() {
+        if i == 0 || i + 1 == dense.len() {
+            out.push(*p);
+            continue;
+        }
+        let prev = dense[i - 1];
+        let next = dense[i + 1];
+        let dir = Point2::new(next.x - prev.x, next.y - prev.y);
+        let len = dir.x.hypot(dir.y).max(1.0e-6);
+        let normal = Point2::new(-dir.y / len, dir.x / len);
+        let seg = prev.distance_to(*p).min(p.distance_to(next));
+        let magnitude = amount * (seg * 0.22).min(3.0);
+        let offset = wobble_noise(i, *p) * magnitude;
+        out.push(Point2::new(
+            p.x + normal.x * offset,
+            p.y + normal.y * offset,
+        ));
+    }
+    out
+}
+
+/// Smooth path segments with an optional hand-drawn wobble applied first.
+/// `amount = 0` is exactly [`smooth_segments`].
+pub fn hand_drawn_segments(points: &[Point2], amount: f32) -> Vec<PathSegment> {
+    if amount <= 0.0 || points.len() < 2 {
+        return smooth_segments(points);
+    }
+    smooth_segments(&hand_drawn_points(points, amount))
+}
+
+/// Filled outline segments for a variable-width stroke.
+///
+/// Builds the left edge forward and the right edge backward around the
+/// centreline, closed with simple round caps — the outline a real
+/// pressure/velocity-responsive brush paints. `widths` aligns with
+/// `points`; extra points reuse the last width.
+pub fn stroke_outline_segments(points: &[Point2], widths: &[f32]) -> Vec<PathSegment> {
+    if points.len() < 2 || widths.is_empty() {
+        return Vec::new();
+    }
+    let width_at = |i: usize| widths[i.min(widths.len() - 1)].max(0.1) as f64;
+
+    let mut left: Vec<Point2> = Vec::with_capacity(points.len());
+    let mut right: Vec<Point2> = Vec::with_capacity(points.len());
+    for (i, p) in points.iter().enumerate() {
+        let prev = if i == 0 { points[0] } else { points[i - 1] };
+        let next = if i + 1 == points.len() {
+            points[i]
+        } else {
+            points[i + 1]
+        };
+        let dir = Point2::new(next.x - prev.x, next.y - prev.y);
+        let len = dir.x.hypot(dir.y).max(1.0e-6);
+        let normal = Point2::new(-dir.y / len, dir.x / len);
+        let half = width_at(i) * 0.5;
+        left.push(Point2::new(p.x + normal.x * half, p.y + normal.y * half));
+        right.push(Point2::new(p.x - normal.x * half, p.y - normal.y * half));
+    }
+
+    // Round cap points sweeping from `from` direction to `to` direction
+    // around `centre` (used at both stroke ends).
+    let cap_points = |centre: Point2, from: Point2, to: Point2, r: f64| -> Vec<Point2> {
+        let mut pts = Vec::new();
+        for k in 1..4 {
+            let theta = std::f64::consts::PI * k as f64 / 4.0;
+            let (sin, cos) = theta.sin_cos();
+            pts.push(Point2::new(
+                centre.x + (from.x * cos + to.x * sin) * r,
+                centre.y + (from.y * cos + to.y * sin) * r,
+            ));
+        }
+        pts
+    };
+    let edge_dir = |at_start: bool| -> (Point2, Point2) {
+        let (a, b) = if at_start {
+            (points[0], points[1])
+        } else {
+            (points[points.len() - 2], points[points.len() - 1])
+        };
+        let dir = Point2::new(b.x - a.x, b.y - a.y);
+        let len = dir.x.hypot(dir.y).max(1.0e-6);
+        let d = Point2::new(dir.x / len, dir.y / len);
+        (d, Point2::new(-d.y, d.x))
+    };
+
+    let mut segments = vec![PathSegment::MoveTo(left[0])];
+    segments.extend(left[1..].iter().map(|p| PathSegment::LineTo(*p)));
+    // Round cap at the tip (sweeping through the direction of travel),
+    // then the right edge back to the start.
+    let (tip_dir, tip_normal) = edge_dir(false);
+    let tip_r = width_at(points.len() - 1) * 0.5;
+    for p in cap_points(*points.last().unwrap(), tip_normal, tip_dir, tip_r) {
+        segments.push(PathSegment::LineTo(p));
+    }
+    segments.extend(right.iter().rev().map(|p| PathSegment::LineTo(*p)));
+    // Round cap back at the start.
+    let (start_dir, start_normal) = edge_dir(true);
+    let neg_start = Point2::new(-start_normal.x, -start_normal.y);
+    let back = Point2::new(-start_dir.x, -start_dir.y);
+    for p in cap_points(points[0], neg_start, back, width_at(0) * 0.5) {
+        segments.push(PathSegment::LineTo(p));
+    }
+    segments.push(PathSegment::ClosePath);
     segments
 }
 
@@ -393,32 +569,39 @@ impl PathGeometry {
             match seg {
                 PathSegment::MoveTo(p) | PathSegment::LineTo(p) => points.push(*p),
                 PathSegment::CubicTo(_, _, p) => points.push(*p),
-                PathSegment::ClosePath => {},
+                PathSegment::ClosePath => {}
             }
         }
         BoundingBox::from_points(&points)
             .map(|bb| creative_domain::Rect::new(bb.min, bb.max))
-            .unwrap_or(creative_domain::Rect::new(creative_domain::Point2::new(0.0, 0.0), creative_domain::Point2::new(0.0, 0.0)))
+            .unwrap_or(creative_domain::Rect::new(
+                creative_domain::Point2::new(0.0, 0.0),
+                creative_domain::Point2::new(0.0, 0.0),
+            ))
     }
 
     pub fn transform(&mut self, transform: creative_domain::Transform2D) {
         self.transform = transform * self.transform;
         for seg in &mut self.segments {
             match seg {
-                PathSegment::MoveTo(p) | PathSegment::LineTo(p) => *p = transform.transform_point(*p),
+                PathSegment::MoveTo(p) | PathSegment::LineTo(p) => {
+                    *p = transform.transform_point(*p)
+                }
                 PathSegment::CubicTo(c1, c2, p) => {
                     *c1 = transform.transform_point(*c1);
                     *c2 = transform.transform_point(*c2);
                     *p = transform.transform_point(*p);
                 }
-                PathSegment::ClosePath => {},
+                PathSegment::ClosePath => {}
             }
         }
     }
 }
 
 impl Default for PathGeometry {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Shape geometry (primitive shapes)
@@ -534,7 +717,9 @@ impl ImageGeometry {
         }
     }
 
-    pub fn bounding_box(&self) -> creative_domain::Rect { self.rect }
+    pub fn bounding_box(&self) -> creative_domain::Rect {
+        self.rect
+    }
 
     pub fn transform(&mut self, transform: creative_domain::Transform2D) {
         self.transform = transform * self.transform;
@@ -567,7 +752,10 @@ impl GroupGeometry {
     }
 
     pub fn bounding_box(&self) -> creative_domain::Rect {
-        creative_domain::Rect::new(creative_domain::Point2::new(0.0, 0.0), creative_domain::Point2::new(0.0, 0.0))
+        creative_domain::Rect::new(
+            creative_domain::Point2::new(0.0, 0.0),
+            creative_domain::Point2::new(0.0, 0.0),
+        )
     }
 
     pub fn transform(&mut self, transform: creative_domain::Transform2D) {
@@ -582,7 +770,9 @@ pub struct GeometryRegistry {
 }
 
 impl GeometryRegistry {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     pub fn insert(&mut self, geometry: Geometry) -> GeometryId {
         let id = geometry.id();
@@ -606,8 +796,12 @@ impl GeometryRegistry {
         self.geometries.iter()
     }
 
-    pub fn len(&self) -> usize { self.geometries.len() }
-    pub fn is_empty(&self) -> bool { self.geometries.is_empty() }
+    pub fn len(&self) -> usize {
+        self.geometries.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.geometries.is_empty()
+    }
 }
 
 #[cfg(test)]
@@ -635,8 +829,10 @@ mod tests {
     #[test]
     fn test_path_geometry() {
         let mut path = PathGeometry::new();
-        path.segments.push(PathSegment::MoveTo(Point2::new(0.0, 0.0)));
-        path.segments.push(PathSegment::LineTo(Point2::new(100.0, 100.0)));
+        path.segments
+            .push(PathSegment::MoveTo(Point2::new(0.0, 0.0)));
+        path.segments
+            .push(PathSegment::LineTo(Point2::new(100.0, 100.0)));
         let bbox = path.bounding_box();
         assert!(bbox.width() > 0.0);
         assert!(bbox.height() > 0.0);
@@ -648,5 +844,46 @@ mod tests {
         let shape = ShapeGeometry::new(ShapeType::Rectangle, rect);
         assert_eq!(shape.rect, rect);
         assert_eq!(shape.shape_type, ShapeType::Rectangle);
+    }
+
+    #[test]
+    fn hand_drawn_zero_amount_is_exact_and_endpoints_fixed() {
+        let pts = vec![Point2::new(0.0, 0.0), Point2::new(100.0, 0.0)];
+        assert_eq!(hand_drawn_points(&pts, 0.0), pts);
+        let wobbled = hand_drawn_points(&pts, 1.0);
+        assert_eq!(wobbled.first(), pts.first());
+        assert_eq!(wobbled.last(), pts.last());
+        // A long straight drag gains interior points that actually deviate.
+        assert!(wobbled.len() > 2);
+        assert!(wobbled.iter().any(|p| p.y.abs() > 0.01));
+    }
+
+    #[test]
+    fn hand_drawn_is_deterministic() {
+        let pts: Vec<Point2> = (0..10).map(|i| Point2::new(i as f64 * 20.0, 0.0)).collect();
+        assert_eq!(hand_drawn_points(&pts, 0.6), hand_drawn_points(&pts, 0.6));
+        assert_ne!(hand_drawn_points(&pts, 0.0), hand_drawn_points(&pts, 0.6));
+    }
+
+    #[test]
+    fn stroke_outline_wraps_centreline_with_width() {
+        let pts = vec![Point2::new(0.0, 0.0), Point2::new(100.0, 0.0)];
+        let segs = stroke_outline_segments(&pts, &[10.0, 10.0]);
+        assert!(matches!(segs.first(), Some(PathSegment::MoveTo(_))));
+        assert!(matches!(segs.last(), Some(PathSegment::ClosePath)));
+        // Vertical extent of the outline is the stroke width (± caps).
+        let mut ys: Vec<f64> = segs
+            .iter()
+            .filter_map(|s| match s {
+                PathSegment::MoveTo(p) | PathSegment::LineTo(p) => Some(p.y),
+                _ => None,
+            })
+            .collect();
+        ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let height = ys.last().unwrap() - ys.first().unwrap();
+        assert!(
+            (height - 10.0).abs() < 0.01,
+            "outline height {height} != width 10"
+        );
     }
 }

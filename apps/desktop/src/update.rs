@@ -2,8 +2,8 @@
 
 use creative_domain::Point2;
 use creative_input::{
-    InputDeviceType, Modifiers, PointerButton, PointerEvent, PointerEventType, RawKeyEvent,
-    KeyState,
+    InputDeviceType, KeyState, Modifiers, PointerButton, PointerEvent, PointerEventType,
+    RawKeyEvent,
 };
 
 use crate::message::{GizmoMsg, Message, PointerMsg};
@@ -24,6 +24,14 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
 
     match message {
         Message::Pointer(pointer) => {
+            // Pressing on the canvas dismisses the radial wheel (its job is
+            // done); right-click reopens it at the cursor.
+            if matches!(pointer, PointerMsg::Down(_)) {
+                state.wheel_open = false;
+                state.wheel_level = crate::message::WheelLevel::Root;
+                state.wheel_leaf = None;
+                state.wheel_hover = None;
+            }
             sync_viewport(state, document);
 
             let event = pointer_event(pointer);
@@ -36,7 +44,9 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
         }
         Message::ViewportResized { width, height } => {
             state.canvas_size = (width, height);
-            let _ = state.engine.resize(document, width as u32, height as u32, 1.0);
+            let _ = state
+                .engine
+                .resize(document, width as u32, height as u32, 1.0);
         }
         Message::Gizmo(gizmo) => handle_gizmo(state, document, gizmo),
         Message::ImportMedia => {
@@ -47,7 +57,53 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
             state.active_tool = tool;
             // Concepts closes the wheel after picking a tool
             state.wheel_open = false;
+            state.wheel_level = crate::message::WheelLevel::Root;
+            state.wheel_leaf = None;
+            state.wheel_hover = None;
             let _ = state.engine.set_tool(document, tool);
+        }
+        Message::BrushPreset(name) => {
+            // Find the preset by name and activate it with its natural tool
+            let found = state
+                .engine
+                .list_brushes(document)
+                .ok()
+                .and_then(|presets| {
+                    presets
+                        .into_iter()
+                        .find(|p| p.name == name)
+                        .map(|p| (p.id, p.family))
+                });
+            if let Some((brush_id, family)) = found {
+                let _ = state.engine.set_brush(document, brush_id);
+                let tool = match family {
+                    creative_brushes::BrushFamily::Pencil => creative_canvas::Tool::Pencil,
+                    creative_brushes::BrushFamily::Marker
+                    | creative_brushes::BrushFamily::Airbrush => creative_canvas::Tool::Brush,
+                    creative_brushes::BrushFamily::Eraser => creative_canvas::Tool::Eraser,
+                    _ => creative_canvas::Tool::Pen,
+                };
+                state.active_tool = tool;
+                let _ = state.engine.set_tool(document, tool);
+                sync_brush(state, document);
+                state.status = format!("Brush: {name}");
+            }
+            state.wheel_open = false;
+            state.wheel_level = crate::message::WheelLevel::Root;
+            state.wheel_leaf = None;
+            state.wheel_hover = None;
+        }
+        Message::BrushHandDrawn(amount) => {
+            state.hand_drawn = amount.clamp(0.0, 1.0);
+            let _ = state
+                .engine
+                .set_brush_hand_drawn(document, state.hand_drawn);
+        }
+        Message::BrushSmoothing(smoothing) => {
+            state.brush_smoothing = smoothing.clamp(0.0, 1.0);
+            let _ = state
+                .engine
+                .set_brush_smoothing(document, state.brush_smoothing);
         }
         Message::Color(color) => {
             state.brush_color = color;
@@ -59,7 +115,9 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
         }
         Message::BrushOpacity(opacity) => {
             state.brush_opacity = opacity.clamp(0.0, 1.0);
-            let _ = state.engine.set_brush_opacity(document, state.brush_opacity);
+            let _ = state
+                .engine
+                .set_brush_opacity(document, state.brush_opacity);
         }
         Message::Undo => {
             if let Err(e) = state.engine.undo(document) {
@@ -105,9 +163,105 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
         }
         Message::TogglePalette => {
             state.palette_open = !state.palette_open;
+            if state.palette_open {
+                // Anchor beside the colour swatch (like the leaf fan),
+                // clamped fully on screen.
+                let (sx, sy) = state.color_pos;
+                state.palette_pos = crate::radial::clamp_floating_pos(
+                    sx + 52.0,
+                    sy,
+                    210.0,
+                    340.0,
+                    state.canvas_size.0,
+                    state.canvas_size.1,
+                );
+            }
         }
-        Message::WheelPage(page) => {
-            state.wheel_page = page;
+        Message::WheelOpenAt(x, y) => {
+            // Right-click radial: open at the cursor, back at root level.
+            state.wheel_open = true;
+            state.wheel_level = crate::message::WheelLevel::Root;
+            state.wheel_anim = 0.0;
+            state.wheel_hover = None;
+            state.wheel_leaf = None;
+            state.wheel_pos = clamp_wheel_pos(state, x, y);
+        }
+        Message::WheelNavigate(level) => {
+            // Flip the wheel into the submenu (replay the spread animation).
+            state.wheel_level = level;
+            state.wheel_anim = 0.0;
+            state.wheel_hover = None;
+            state.wheel_leaf = None;
+        }
+        Message::WheelHover(hover) => {
+            state.wheel_hover = hover;
+            if let Some(index) = hover {
+                if index != usize::MAX {
+                    let slots = crate::radial::slots(
+                        state.wheel_level,
+                        state.active_layer,
+                        state.brush_size,
+                    );
+                    match slots.get(index).map(|s| &s.action) {
+                        Some(crate::radial::SlotAction::Leaf(leaf)) => {
+                            state.wheel_leaf = Some(*leaf)
+                        }
+                        _ => state.wheel_leaf = None,
+                    }
+                }
+                // usize::MAX = pointer is over the leaf panel: keep it shown.
+            }
+            // Leaving a slot keeps the leaf up briefly (the pointer may be
+            // heading for the panel); WheelLeafClear dismisses it.
+        }
+        Message::WheelLeafClear => {
+            state.wheel_hover = None;
+            state.wheel_leaf = None;
+        }
+        Message::WheelLeafShow(leaf) => {
+            state.wheel_leaf = Some(leaf);
+        }
+        Message::WheelTick => {
+            if state.wheel_open && state.wheel_anim < 1.0 {
+                state.wheel_anim = (state.wheel_anim + 0.07).min(1.0);
+            }
+        }
+        Message::PalettePress => {
+            state.palette_drag = Some(crate::state::ColorDrag {
+                start: None,
+                origin: state.palette_pos,
+                moved: false,
+            });
+        }
+        Message::PaletteDrag(x, y) => {
+            apply_floating_drag(
+                &mut state.palette_drag,
+                &mut state.palette_pos,
+                x,
+                y,
+                210.0,
+                340.0,
+                state.canvas_size,
+            );
+        }
+        Message::PaletteRelease => {
+            // Keep the dropped position (no snap-back).
+            let _ = state.palette_drag.take();
+        }
+        Message::PanelResizePress => {
+            state.panel_resize = Some((f32::NAN, state.layer_panel_width));
+        }
+        Message::PanelResizeDrag(x) => {
+            if let Some((start_x, start_width)) = state.panel_resize {
+                if start_x.is_nan() {
+                    state.panel_resize = Some((x, start_width));
+                } else {
+                    state.layer_panel_width = (start_width + (start_x - x)).clamp(240.0, 420.0);
+                }
+            }
+        }
+        Message::PanelResizeRelease => {
+            let _ = state.panel_resize.take();
         }
         Message::WheelPress => {
             state.wheel_drag = Some(crate::state::WheelDrag {
@@ -130,19 +284,38 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
                     return iced::Task::none();
                 }
                 drag.moved = true;
-                // Keep the wheel (and its slots) clear of the top bar
-                const MIN_CX: f32 = 70.0;
-                const MIN_CY: f32 = 96.0;
-                let cx = (drag.origin.0 + dx).max(MIN_CX);
-                let cy = (drag.origin.1 + dy).max(MIN_CY);
-                state.wheel_pos = (cx, cy);
+                let target = (drag.origin.0 + dx, drag.origin.1 + dy);
+                let (w, h) = state.canvas_size;
+                let max_x = if w > 180.0 { w - 90.0 } else { target.0 };
+                let max_y = if h > 180.0 { h - 90.0 } else { target.1 };
+                state.wheel_pos = (
+                    target.0.clamp(48.0, max_x.max(48.0)),
+                    target.1.clamp(36.0, max_y.max(36.0)),
+                );
             }
         }
         Message::WheelRelease => {
             if let Some(drag) = state.wheel_drag.take() {
                 if !drag.moved {
-                    // A plain click on the hub toggles the wheel
-                    state.wheel_open = !state.wheel_open;
+                    if state.wheel_open && state.wheel_level != crate::message::WheelLevel::Root {
+                        // Hub click in a submenu flips back to root
+                        // (MorningDAW: "Back to TRACK").
+                        state.wheel_level = crate::message::WheelLevel::Root;
+                        state.wheel_anim = 0.0;
+                        state.wheel_leaf = None;
+                        state.wheel_hover = None;
+                    } else {
+                        // A plain click on the hub toggles the wheel; opening
+                        // replays the spread animation at root level.
+                        state.wheel_open = !state.wheel_open;
+                        if state.wheel_open {
+                            state.wheel_level = crate::message::WheelLevel::Root;
+                            state.wheel_anim = 0.0;
+                        } else {
+                            state.wheel_leaf = None;
+                            state.wheel_hover = None;
+                        }
+                    }
                 }
             }
         }
@@ -174,9 +347,8 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
                     return iced::Task::none();
                 }
                 drag.moved = true;
-                // Keep the color swatch clear of the top bar
                 const MIN_CX: f32 = 16.0;
-                const MIN_CY: f32 = 96.0;
+                const MIN_CY: f32 = 16.0;
                 let cx = (drag.origin.0 + dx).max(MIN_CX);
                 let cy = (drag.origin.1 + dy).max(MIN_CY);
                 // Also keep it from going off-screen
@@ -194,10 +366,20 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
                 if !drag.moved {
                     // A plain click on the swatch toggles the palette
                     state.palette_open = !state.palette_open;
-                } else {
-                    // Save the final drag position as the new persistent position
-                    state.color_pos = drag.origin;
+                    if state.palette_open {
+                        let (sx, sy) = state.color_pos;
+                        state.palette_pos = crate::radial::clamp_floating_pos(
+                            sx + 52.0,
+                            sy,
+                            210.0,
+                            340.0,
+                            state.canvas_size.0,
+                            state.canvas_size.1,
+                        );
+                    }
                 }
+                // Dragged: color_pos already holds the drop position.
+                // (Previously this snapped back to drag.origin.)
             }
         }
         Message::ToggleLayerVisible(layer_id) => {
@@ -207,14 +389,14 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
                     .get_layer(layer_id)
                     .map(|layer| layer.visible)
                     .unwrap_or(true);
-                let _ = doc_state
-                    .layer_tree
-                    .set_visibility(layer_id, !visible);
+                let _ = doc_state.layer_tree.set_visibility(layer_id, !visible);
             }
         }
         Message::SetLayerOpacity(layer_id, opacity) => {
             if let Some(doc_state) = state.engine.document_mut(document) {
-                let _ = doc_state.layer_tree.set_opacity(layer_id, opacity.clamp(0.0, 1.0));
+                let _ = doc_state
+                    .layer_tree
+                    .set_opacity(layer_id, opacity.clamp(0.0, 1.0));
             }
         }
         Message::SetLayerLocked(layer_id) => {
@@ -324,7 +506,12 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
                     .unwrap_or(0)
                     + 1;
                 let mut name = format!("Layer {}", next);
-                while doc_state.layer_tree.all_layers().iter().any(|l| l.name == name) {
+                while doc_state
+                    .layer_tree
+                    .all_layers()
+                    .iter()
+                    .any(|l| l.name == name)
+                {
                     next += 1;
                     name = format!("Layer {}", next);
                 }
@@ -346,6 +533,18 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
             alt,
             meta,
         } => {
+            // Escape first dismisses floating UI (wheel / palette); a second
+            // press reaches the engine (e.g. cancelling a text draft).
+            if pressed
+                && key == creative_input::Key::Escape
+                && (state.wheel_open || state.palette_open)
+            {
+                state.wheel_open = false;
+                state.wheel_leaf = None;
+                state.wheel_hover = None;
+                state.palette_open = false;
+                return iced::Task::none();
+            }
             let raw = RawKeyEvent {
                 key,
                 physical_key: None,
@@ -411,7 +610,8 @@ fn handle_gizmo(state: &mut AppState, document: creative_domain::DocumentId, giz
             match drag.mode {
                 GizmoMode::Move => {
                     // Drag inside the boundary: translate by the world delta
-                    let delta = Transform2D::translate(world.x - drag.last.x, world.y - drag.last.y);
+                    let delta =
+                        Transform2D::translate(world.x - drag.last.x, world.y - drag.last.y);
                     let _ = state.engine.apply_selection_transform(document, delta);
                     drag.last = world;
                 }
@@ -429,7 +629,8 @@ fn handle_gizmo(state: &mut AppState, document: creative_domain::DocumentId, giz
                 }
                 GizmoMode::Rotate => {
                     // Rotation control: rotate about the selection centre
-                    let angle = (world.y - drag.pivot.y).atan2(world.x - drag.pivot.x) - drag.start_angle;
+                    let angle =
+                        (world.y - drag.pivot.y).atan2(world.x - drag.pivot.x) - drag.start_angle;
                     let pivot = drag.pivot;
                     let t = Transform2D::translate(pivot.x, pivot.y)
                         * Transform2D::rotate(angle)
@@ -462,17 +663,63 @@ fn sync_brush(state: &mut AppState, document: creative_domain::DocumentId) {
     state.brush_color = preset.color;
     state.brush_size = preset.base_size;
     state.brush_opacity = preset.opacity;
+    state.hand_drawn = preset.hand_drawn;
+    state.brush_smoothing = preset.smoothing;
+}
+
+/// Clamp a wheel centre so the hub and slots stay reachable on screen.
+fn clamp_wheel_pos(state: &AppState, x: f32, y: f32) -> (f32, f32) {
+    let (w, h) = state.canvas_size;
+    let max_x = if w > 180.0 { w - 90.0 } else { x };
+    let max_y = if h > 180.0 { h - 90.0 } else { y };
+    (
+        x.clamp(48.0, max_x.max(48.0)),
+        y.clamp(36.0, max_y.max(36.0)),
+    )
+}
+
+/// Shared press → move → release dragging for floating panels (the Copic
+/// palette), mirroring the wheel/swatch pattern: movement is measured from
+/// the first move point against the position at press, and the drop
+/// position sticks (no compounding, no snap-back).
+fn apply_floating_drag(
+    drag: &mut Option<crate::state::ColorDrag>,
+    pos: &mut (f32, f32),
+    x: f32,
+    y: f32,
+    panel_w: f32,
+    panel_h: f32,
+    canvas_size: (f32, f32),
+) {
+    let Some(d) = drag.as_mut() else { return };
+    let (sx, sy) = match d.start {
+        Some(start) => start,
+        None => {
+            d.start = Some((x, y));
+            return;
+        }
+    };
+    let (dx, dy) = (x - sx, y - sy);
+    if !d.moved && dx.hypot(dy) < 6.0 {
+        return;
+    }
+    d.moved = true;
+    *pos = crate::radial::clamp_floating_pos(
+        d.origin.0 + dx,
+        d.origin.1 + dy,
+        panel_w,
+        panel_h,
+        canvas_size.0,
+        canvas_size.1,
+    );
 }
 
 /// Keep the engine renderer viewport in sync with the canvas widget size
 fn sync_viewport(state: &mut AppState, document: creative_domain::DocumentId) {
-    let config_size = state
-        .engine
-        .document(document)
-        .map(|doc_state| {
-            let config = doc_state.renderer.config();
-            (config.width, config.height)
-        });
+    let config_size = state.engine.document(document).map(|doc_state| {
+        let config = doc_state.renderer.config();
+        (config.width, config.height)
+    });
 
     if let Some((width, height)) = config_size {
         let (target_w, target_h) = (state.canvas_size.0 as u32, state.canvas_size.1 as u32);
@@ -500,8 +747,8 @@ fn open_media_dialog() -> iced::Task<Message> {
                 .add_filter(
                     "Images & videos",
                     &[
-                        "png", "jpg", "jpeg", "webp", "gif", "bmp", "tiff",
-                        "mp4", "mov", "avi", "mkv", "webm", "wmv", "m4v",
+                        "png", "jpg", "jpeg", "webp", "gif", "bmp", "tiff", "mp4", "mov", "avi",
+                        "mkv", "webm", "wmv", "m4v",
                     ],
                 )
                 .pick_file()
@@ -531,10 +778,8 @@ async fn process_media(path: std::path::PathBuf, bytes: Vec<u8>) -> Option<Arc<M
     let (width, height, rgba) = if is_video {
         // Videos are imported as their first frame (ffmpeg binary is
         // fetched on demand by the sidecar)
-        let frame_path = std::env::temp_dir().join(format!(
-            "creative-frame-{}.png",
-            uuid::Uuid::new_v4()
-        ));
+        let frame_path =
+            std::env::temp_dir().join(format!("creative-frame-{}.png", uuid::Uuid::new_v4()));
         let _ = ffmpeg_sidecar::download::auto_download();
         let extracted = (|| -> Option<(u32, u32, Vec<u8>)> {
             let mut command = ffmpeg_sidecar::command::FfmpegCommand::new();
@@ -638,6 +883,85 @@ fn zoom(state: &mut AppState, document: creative_domain::DocumentId, factor: f64
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::apply_floating_drag;
+    use crate::state::ColorDrag;
+
+    #[test]
+    fn floating_drag_sticks_where_dropped_without_snap_back() {
+        let mut drag = Some(ColorDrag {
+            start: None,
+            origin: (100.0, 100.0),
+            moved: false,
+        });
+        let mut pos = (100.0, 100.0);
+        // First move only records the start point.
+        apply_floating_drag(
+            &mut drag,
+            &mut pos,
+            110.0,
+            120.0,
+            200.0,
+            300.0,
+            (1280.0, 800.0),
+        );
+        assert_eq!(pos, (100.0, 100.0));
+        // Dragging moves from the press origin by the pointer delta.
+        apply_floating_drag(
+            &mut drag,
+            &mut pos,
+            160.0,
+            170.0,
+            200.0,
+            300.0,
+            (1280.0, 800.0),
+        );
+        assert_eq!(pos, (150.0, 150.0));
+        // Further moves keep measuring from the same origin (no compounding).
+        apply_floating_drag(
+            &mut drag,
+            &mut pos,
+            210.0,
+            220.0,
+            200.0,
+            300.0,
+            (1280.0, 800.0),
+        );
+        assert_eq!(pos, (200.0, 200.0));
+    }
+
+    #[test]
+    fn floating_drag_clamps_to_screen() {
+        let mut drag = Some(ColorDrag {
+            start: Some((100.0, 100.0)),
+            origin: (100.0, 100.0),
+            moved: true,
+        });
+        let mut pos = (100.0, 100.0);
+        apply_floating_drag(
+            &mut drag,
+            &mut pos,
+            5000.0,
+            5000.0,
+            200.0,
+            300.0,
+            (1280.0, 800.0),
+        );
+        assert_eq!(pos, (1072.0, 492.0));
+        apply_floating_drag(
+            &mut drag,
+            &mut pos,
+            -5000.0,
+            -5000.0,
+            200.0,
+            300.0,
+            (1280.0, 800.0),
+        );
+        assert_eq!(pos, (8.0, 8.0));
+    }
+}
+
 /// Translate a pointer message from the canvas widget into an engine event
 fn pointer_event(msg: PointerMsg) -> PointerEvent {
     let (event_type, position, button, pressure) = match msg {
@@ -647,7 +971,10 @@ fn pointer_event(msg: PointerMsg) -> PointerEvent {
             Some(PointerButton::Left),
             1.0,
         ),
-        PointerMsg::Move(position) => (PointerEventType::Move, position, None, 0.5),
+        // Mouse/stylus moves reach us while the button is held (drawing);
+        // treat them as a full press so pressure brushes paint at a steady
+        // width instead of surging between Down (1.0) and Move (0.5).
+        PointerMsg::Move(position) => (PointerEventType::Move, position, None, 1.0),
         PointerMsg::Up(position) => (
             PointerEventType::Up,
             position,
@@ -701,10 +1028,7 @@ fn pick_native_color() -> Option<creative_domain::Color> {
             }
         }
         // Try kdialog (KDE)
-        let output = Command::new("kdialog")
-            .args(["--getcolor"])
-            .output()
-            .ok()?;
+        let output = Command::new("kdialog").args(["--getcolor"]).output().ok()?;
         if output.status.success() {
             let color_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
             if let Some(color) = parse_kdialog_color(&color_str) {
@@ -766,16 +1090,29 @@ fn pick_native_color() -> Option<creative_domain::Color> {
 fn parse_zenity_color(s: &str) -> Option<creative_domain::Color> {
     let s = s.trim();
     if s.starts_with("rgb(") && s.ends_with(")") {
-        let nums: Vec<f32> = s[4..s.len()-1].split(',').filter_map(|n| n.trim().parse().ok()).collect();
+        let nums: Vec<f32> = s[4..s.len() - 1]
+            .split(',')
+            .filter_map(|n| n.trim().parse().ok())
+            .collect();
         if nums.len() == 3 {
-            return Some(creative_domain::Color::new(nums[0]/255.0, nums[1]/255.0, nums[2]/255.0, 1.0));
+            return Some(creative_domain::Color::new(
+                nums[0] / 255.0,
+                nums[1] / 255.0,
+                nums[2] / 255.0,
+                1.0,
+            ));
         }
     }
     if s.starts_with("#") && s.len() == 7 {
         let r = u8::from_str_radix(&s[1..3], 16).ok()?;
         let g = u8::from_str_radix(&s[3..5], 16).ok()?;
         let b = u8::from_str_radix(&s[5..7], 16).ok()?;
-        return Some(creative_domain::Color::new(r as f32/255.0, g as f32/255.0, b as f32/255.0, 1.0));
+        return Some(creative_domain::Color::new(
+            r as f32 / 255.0,
+            g as f32 / 255.0,
+            b as f32 / 255.0,
+            1.0,
+        ));
     }
     None
 }
@@ -787,17 +1124,28 @@ fn parse_kdialog_color(s: &str) -> Option<creative_domain::Color> {
         let r = u8::from_str_radix(&s[1..3], 16).ok()?;
         let g = u8::from_str_radix(&s[3..5], 16).ok()?;
         let b = u8::from_str_radix(&s[5..7], 16).ok()?;
-        return Some(creative_domain::Color::new(r as f32/255.0, g as f32/255.0, b as f32/255.0, 1.0));
+        return Some(creative_domain::Color::new(
+            r as f32 / 255.0,
+            g as f32 / 255.0,
+            b as f32 / 255.0,
+            1.0,
+        ));
     }
     None
 }
 
 /// Parse macOS color output (format: "r g b" where each is 0-65535)
 fn parse_macos_color(s: &str) -> Option<creative_domain::Color> {
-    let parts: Vec<f32> = s.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+    let parts: Vec<f32> = s
+        .split_whitespace()
+        .filter_map(|n| n.parse().ok())
+        .collect();
     if parts.len() == 3 {
         return Some(creative_domain::Color::new(
-            parts[0]/65535.0, parts[1]/65535.0, parts[2]/65535.0, 1.0
+            parts[0] / 65535.0,
+            parts[1] / 65535.0,
+            parts[2] / 65535.0,
+            1.0,
         ));
     }
     None
@@ -807,7 +1155,12 @@ fn parse_macos_color(s: &str) -> Option<creative_domain::Color> {
 fn parse_windows_color(s: &str) -> Option<creative_domain::Color> {
     let parts: Vec<f32> = s.split(',').filter_map(|n| n.trim().parse().ok()).collect();
     if parts.len() == 3 {
-        return Some(creative_domain::Color::new(parts[0]/255.0, parts[1]/255.0, parts[2]/255.0, 1.0));
+        return Some(creative_domain::Color::new(
+            parts[0] / 255.0,
+            parts[1] / 255.0,
+            parts[2] / 255.0,
+            1.0,
+        ));
     }
     None
 }

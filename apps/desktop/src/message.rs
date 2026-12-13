@@ -20,6 +20,28 @@ pub enum LayerVisibilityFilter {
     Text,
 }
 
+/// One level of the nested radial tool wheel (MorningDAW-style):
+/// the root wheel flips into a submenu level; the hub returns to root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WheelLevel {
+    #[default]
+    Root,
+    Pen,
+    Shapes,
+    Select,
+    Layers,
+    View,
+    Edit,
+}
+
+/// Leaf panels that spread out beside the wheel instead of flipping it
+/// (options with no sub-menu: colour fan, brush settings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WheelLeaf {
+    Color,
+    Brush,
+}
+
 /// Pointer interaction forwarded from the canvas widget
 #[derive(Debug, Clone, Copy)]
 pub enum PointerMsg {
@@ -32,7 +54,10 @@ pub enum PointerMsg {
 #[derive(Debug, Clone, Copy)]
 pub enum GizmoMsg {
     /// Press on a gizmo part at a screen position
-    Press { mode: crate::state::GizmoMode, position: Point2 },
+    Press {
+        mode: crate::state::GizmoMode,
+        position: Point2,
+    },
     /// Drag the grabbed gizmo part to a screen position
     Drag(Point2),
     /// Release the gizmo drag (commits, records undo)
@@ -108,8 +133,37 @@ pub enum Message {
     TogglePalette,
     /// Open OS native color picker
     PickColor,
-    /// Switch the tool wheel page (0 = drawing tools, 1 = shape/nav tools)
-    WheelPage(usize),
+    /// Open the radial wheel at a screen position (right-click on canvas)
+    WheelOpenAt(f32, f32),
+    /// Flip the wheel into a submenu level (or back to root from the hub)
+    WheelNavigate(WheelLevel),
+    /// Hover entered/left a wheel slot (`usize::MAX` = over a leaf panel)
+    WheelHover(Option<usize>),
+    /// Pointer left a leaf panel: dismiss it
+    WheelLeafClear,
+    /// Show a leaf panel beside the wheel (colour fan / brush settings)
+    WheelLeafShow(WheelLeaf),
+    /// Animation tick while the wheel is spreading into place
+    WheelTick,
+    /// Pick a brush preset by name (Pen submenu)
+    BrushPreset(String),
+    /// Change the hand-drawn wobble amount (0.0 ruled → 1.0 loose sketch)
+    BrushHandDrawn(f32),
+    /// Change brush stroke smoothing (0.0 raw → 1.0 straightened)
+    BrushSmoothing(f32),
+    /// Press on the Copic palette grip (may start a drag)
+    PalettePress,
+    /// Drag the Copic palette to a new screen position
+    PaletteDrag(f32, f32),
+    /// Release the Copic palette drag
+    PaletteRelease,
+    /// Press on the layers-panel resize edge (start x is captured on the
+    /// first drag move, like the wheel hub drag)
+    PanelResizePress,
+    /// Drag the layers-panel resize edge
+    PanelResizeDrag(f32),
+    /// Release the layers-panel resize edge
+    PanelResizeRelease,
     /// Press on the tool wheel hub (may start a drag or toggle)
     WheelPress,
     /// Drag the tool wheel to a new screen position

@@ -6,8 +6,9 @@ use iced::{keyboard, Subscription};
 use crate::message::Message;
 
 /// Global keyboard handling (Ctrl+Z/Y/S/A, Escape, Delete ...)
-pub fn subscription(_state: &crate::state::AppState) -> Subscription<Message> {
-    event::listen_with(|event, status, _window_id| {
+/// plus a frame tick while the radial wheel is animating into place.
+pub fn subscription(state: &crate::state::AppState) -> Subscription<Message> {
+    let keyboard = event::listen_with(|event, status, _window_id| {
         if status != Status::Ignored {
             return None;
         }
@@ -19,10 +20,7 @@ pub fn subscription(_state: &crate::state::AppState) -> Subscription<Message> {
 
         let key = match &key {
             keyboard::Key::Character(chars) => {
-                let first = chars
-                    .chars()
-                    .next()
-                    .and_then(|c| c.to_lowercase().next());
+                let first = chars.chars().next().and_then(|c| c.to_lowercase().next());
                 match first {
                     Some(c) => creative_input::Key::Character(c),
                     None => return None,
@@ -51,5 +49,14 @@ pub fn subscription(_state: &crate::state::AppState) -> Subscription<Message> {
             alt: modifiers.alt(),
             meta: modifiers.logo(),
         })
-    })
+    });
+
+    if state.wheel_open && state.wheel_anim < 1.0 {
+        Subscription::batch([
+            keyboard,
+            iced::time::every(std::time::Duration::from_millis(16)).map(|_| Message::WheelTick),
+        ])
+    } else {
+        keyboard
+    }
 }

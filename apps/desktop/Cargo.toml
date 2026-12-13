@@ -7,6 +7,7 @@ rust-version = { workspace = true }
 
 [dependencies]
 creative-application = { path = "../../crates/application" }
+creative-brushes = { path = "../../crates/brushes" }
 creative-canvas = { path = "../../crates/canvas" }
 creative-domain = { path = "../../crates/domain" }
 creative-geometry = { path = "../../crates/geometry" }

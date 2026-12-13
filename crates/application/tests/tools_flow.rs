@@ -17,7 +17,11 @@ fn pointer(event_type: PointerEventType, x: f64, y: f64, buttons: u32) -> Pointe
         device_id: 0,
         pointer_id: 0,
         position: Point2::new(x, y),
-        pressure: if event_type == PointerEventType::Down { 1.0 } else { 0.5 },
+        pressure: if event_type == PointerEventType::Down {
+            1.0
+        } else {
+            0.5
+        },
         tangential_pressure: 0.0,
         tilt_x: 0.0,
         tilt_y: 0.0,
@@ -57,7 +61,8 @@ fn shape_uses_active_brush_size_and_color() {
     let brush_color = Color::new(0.9, 0.2, 0.1, 1.0);
     app.set_brush_size(doc, 12.0).unwrap();
     app.set_brush_color(doc, brush_color).unwrap();
-    app.set_tool(doc, Tool::Shape(creative_canvas::ShapeTool::Rectangle)).unwrap();
+    app.set_tool(doc, Tool::Shape(creative_canvas::ShapeTool::Rectangle))
+        .unwrap();
 
     let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Down, 500.0, 300.0, 1));
     let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Move, 700.0, 420.0, 1));
@@ -75,9 +80,19 @@ fn shape_uses_active_brush_size_and_color() {
         .collect();
 
     assert_eq!(shapes.len(), 1, "shape was not committed");
-    let stroke = shapes[0].stroke.as_ref().expect("shape must carry a stroke");
-    assert!((stroke.width - 12.0).abs() < 1e-3, "shape width {} must match brush size 12", stroke.width);
-    assert_eq!(stroke.color, brush_color, "shape colour must match brush colour");
+    let stroke = shapes[0]
+        .stroke
+        .as_ref()
+        .expect("shape must carry a stroke");
+    assert!(
+        (stroke.width - 12.0).abs() < 1e-3,
+        "shape width {} must match brush size 12",
+        stroke.width
+    );
+    assert_eq!(
+        stroke.color, brush_color,
+        "shape colour must match brush colour"
+    );
 }
 
 #[test]
@@ -100,9 +115,11 @@ fn text_tool_types_and_commits_text_object() {
         InputKey::Space,
         InputKey::Character('!'),
     ] {
-        app.handle_key_event(doc, key(k, KeyState::Pressed)).unwrap();
+        app.handle_key_event(doc, key(k, KeyState::Pressed))
+            .unwrap();
     }
-    app.handle_key_event(doc, key(InputKey::Enter, KeyState::Pressed)).unwrap();
+    app.handle_key_event(doc, key(InputKey::Enter, KeyState::Pressed))
+        .unwrap();
 
     let state = app.document(doc).unwrap();
     let texts: Vec<_> = state
@@ -117,10 +134,18 @@ fn text_tool_types_and_commits_text_object() {
 
     assert_eq!(texts.len(), 1, "text was not committed");
     assert_eq!(texts[0].content, "hi !", "typed content must match");
-    assert_eq!(texts[0].fill, Some(brush_color), "text must use the brush colour");
+    assert_eq!(
+        texts[0].fill,
+        Some(brush_color),
+        "text must use the brush colour"
+    );
 
     // The click point is screen space; the engine stores world coordinates
-    let vp = creative_canvas::Viewport { width: 1280, height: 800, scale_factor: 1.0 };
+    let vp = creative_canvas::Viewport {
+        width: 1280,
+        height: 800,
+        scale_factor: 1.0,
+    };
     let expected = state.canvas.screen_to_world(Point2::new(400.0, 300.0), vp);
     assert!(
         (texts[0].position.x - expected.x).abs() < 1e-3
@@ -146,15 +171,16 @@ fn selection_transform_moves_and_undo_restores() {
     let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Up, 620.0, 300.0, 0));
 
     let state = app.document(doc).unwrap();
-    assert!(!state.canvas.selected_objects().is_empty(), "stroke must be selected");
+    assert!(
+        !state.canvas.selected_objects().is_empty(),
+        "stroke must be selected"
+    );
     let before_bbox = state.canvas.selection_bounds().unwrap();
 
     // Gizmo gesture: move by (+30, +10) in world space
     app.begin_selection_transform(doc).unwrap();
-    app.apply_selection_transform(
-        doc,
-        creative_domain::Transform2D::translate(30.0, 10.0),
-    ).unwrap();
+    app.apply_selection_transform(doc, creative_domain::Transform2D::translate(30.0, 10.0))
+        .unwrap();
     app.end_selection_transform(doc).unwrap();
 
     let state = app.document(doc).unwrap();
@@ -199,5 +225,154 @@ fn eyedropper_picks_stroke_color_of_object() {
     let state = app.document(doc).unwrap();
     let brush_id = state.active_brush.expect("active brush must exist");
     let preset = state.brush_engine.get_preset(brush_id).unwrap();
-    assert_eq!(preset.color, drawn, "eyedropper must set the brush colour to the sampled stroke colour");
+    assert_eq!(
+        preset.color, drawn,
+        "eyedropper must set the brush colour to the sampled stroke colour"
+    );
+}
+
+/// Pointer event with an explicit timestamp (for velocity-sensitive brushes).
+fn timed_pointer(event_type: PointerEventType, x: f64, y: f64, timestamp: u64) -> PointerEvent {
+    PointerEvent {
+        pressure: 0.5,
+        timestamp,
+        ..pointer(event_type, x, y, 1)
+    }
+}
+
+fn draw_line(
+    app: &mut Application,
+    doc: creative_domain::DocumentId,
+    step: f64,
+    dt_ms: u64,
+) -> Geometry {
+    let before: std::collections::HashSet<_> = app
+        .document(doc)
+        .unwrap()
+        .canvas
+        .geometries()
+        .keys()
+        .copied()
+        .collect();
+    let _ = app.handle_pointer_event(
+        doc,
+        timed_pointer(PointerEventType::Down, 200.0, 300.0, 1000),
+    );
+    for i in 1..=10 {
+        let _ = app.handle_pointer_event(
+            doc,
+            timed_pointer(
+                PointerEventType::Move,
+                200.0 + step * i as f64,
+                300.0,
+                1000 + dt_ms * i as u64,
+            ),
+        );
+    }
+    let _ = app.handle_pointer_event(
+        doc,
+        timed_pointer(
+            PointerEventType::Up,
+            200.0 + step * 10.0,
+            300.0,
+            1000 + dt_ms * 11,
+        ),
+    );
+    app.document(doc)
+        .unwrap()
+        .canvas
+        .geometries()
+        .iter()
+        .find(|(id, g)| !before.contains(id) && matches!(g, Geometry::Path(_)))
+        .map(|(_, g)| g.clone())
+        .expect("a path stroke was committed")
+}
+
+fn select_brush_by_name(app: &mut Application, doc: creative_domain::DocumentId, name: &str) {
+    let id = app
+        .list_brushes(doc)
+        .unwrap()
+        .into_iter()
+        .find(|p| p.name == name)
+        .unwrap_or_else(|| panic!("brush {name} exists"))
+        .id;
+    app.set_brush(doc, id).unwrap();
+}
+
+#[test]
+fn pressure_pen_fast_stroke_is_thinner_than_slow_stroke() {
+    let mut app = Application::new(AppConfig::default()).unwrap();
+    let doc = app.create_document("test", None).unwrap();
+    app.resize(doc, 1280, 800, 1.0).unwrap();
+    select_brush_by_name(&mut app, doc, "Pressure Pen");
+    app.set_tool(doc, Tool::Pen).unwrap();
+
+    let slow = draw_line(&mut app, doc, 5.0, 100);
+    let fast = draw_line(&mut app, doc, 60.0, 16);
+
+    // Variable-width Pen strokes are filled outlines, not centrelines.
+    let (slow_h, fast_h) = match (&slow, &fast) {
+        (Geometry::Path(s), Geometry::Path(f)) => {
+            assert!(
+                s.stroke.is_none() && s.fill.is_some(),
+                "slow stroke is an outline"
+            );
+            assert!(
+                f.stroke.is_none() && f.fill.is_some(),
+                "fast stroke is an outline"
+            );
+            (s.bounding_box().height(), f.bounding_box().height())
+        }
+        _ => panic!("expected path strokes"),
+    };
+    assert!(
+        slow_h > fast_h,
+        "slow pen stroke ({slow_h}) must be thicker than fast ({fast_h})"
+    );
+}
+
+#[test]
+fn hand_drawn_setting_wobbles_committed_stroke() {
+    let mut app = Application::new(AppConfig::default()).unwrap();
+    let doc = app.create_document("test", None).unwrap();
+    app.resize(doc, 1280, 800, 1.0).unwrap();
+    select_brush_by_name(&mut app, doc, "Technical Pen");
+    app.set_tool(doc, Tool::Pen).unwrap();
+
+    app.set_brush_hand_drawn(doc, 0.0).unwrap();
+    let ruled = draw_line(&mut app, doc, 30.0, 16);
+    let ruled_segs = match &ruled {
+        Geometry::Path(p) => p.segments.clone(),
+        _ => panic!("expected path"),
+    };
+
+    // A fresh document for the wobbly pass (same input, only the setting changes)
+    let doc2 = app.create_document("test2", None).unwrap();
+    app.resize(doc2, 1280, 800, 1.0).unwrap();
+    select_brush_by_name(&mut app, doc2, "Technical Pen");
+    app.set_tool(doc2, Tool::Pen).unwrap();
+    app.set_brush_hand_drawn(doc2, 0.9).unwrap();
+    let loose = draw_line(&mut app, doc2, 30.0, 16);
+    let loose_segs = match &loose {
+        Geometry::Path(p) => p.segments.clone(),
+        _ => panic!("expected path"),
+    };
+
+    assert_ne!(
+        ruled_segs, loose_segs,
+        "hand-drawn amount must change the committed stroke"
+    );
+    // Endpoints still land where the user drew.
+    assert_eq!(ruled_segs.first(), loose_segs.first());
+}
+
+#[test]
+fn brush_smoothing_syncs_to_canvas() {
+    let mut app = Application::new(AppConfig::default()).unwrap();
+    let doc = app.create_document("test", None).unwrap();
+    app.set_brush_smoothing(doc, 0.9).unwrap();
+    let state = app.document(doc).unwrap();
+    assert!((state.canvas.stroke_smoothing() - 0.9).abs() < 1.0e-6);
+    let brush_id = state.active_brush.unwrap();
+    assert!((state.brush_engine.get_preset(brush_id).unwrap().smoothing - 0.9).abs() < 1.0e-6);
 }

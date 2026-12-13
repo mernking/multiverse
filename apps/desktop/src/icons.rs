@@ -39,6 +39,10 @@ icons! {
     "grid-3x3", "chevron-left", "chevron-right", "trash", "x", "list-plus",
     "image-plus", "folder-plus", "menu", "search", "copy", "merge",
     "ellipsis-vertical", "lock", "lock-open", "chevron-down",
+    // Radial wheel levels, leaf panels and layer panel
+    "palette", "sliders-horizontal", "shapes", "triangle", "undo-2", "redo-2",
+    "pen-line", "drafting-compass", "highlighter", "spray-can",
+    "arrow-left", "chevron-up", "grip-vertical", "layers-plus", "move", "lasso",
 }
 
 /// Registry cache

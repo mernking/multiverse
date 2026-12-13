@@ -2,8 +2,8 @@
 //! pipeline and draws the document through the camera transform.
 
 use iced::mouse;
-use iced::widget::canvas::{self, Canvas, Event, Frame, Geometry, Path, Stroke};
 use iced::widget::canvas::path::arc;
+use iced::widget::canvas::{self, Canvas, Event, Frame, Geometry, Path, Stroke};
 use iced::widget::sensor;
 use iced::{Color, Element, Point, Radians, Rectangle, Renderer, Size};
 
@@ -59,6 +59,10 @@ impl canvas::Program<Message> for CanvasView<'_> {
         let world = Point2::new(position.x as f64, position.y as f64);
 
         match event {
+            // MorningDAW-style: right-click summons the radial wheel here
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                Some(publish_message(Message::WheelOpenAt(position.x, position.y)).and_capture())
+            }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 // A press on the transform gizmo (move/scale/rotate) takes
                 // priority over the engine's Select tool
@@ -69,7 +73,9 @@ impl canvas::Program<Message> for CanvasView<'_> {
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 if self.state.gizmo_drag.is_some() {
-                    return Some(publish_message(Message::Gizmo(GizmoMsg::Drag(world))).and_capture());
+                    return Some(
+                        publish_message(Message::Gizmo(GizmoMsg::Drag(world))).and_capture(),
+                    );
                 }
                 Some(publish(PointerMsg::Move(world)))
             }
@@ -157,11 +163,28 @@ impl GizmoScreen {
                 return Some(GizmoMode::Scale);
             }
         }
-        let min_x = self.corners.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
-        let max_x = self.corners.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
-        let min_y = self.corners.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
-        let max_y = self.corners.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
-        if position.x >= min_x && position.x <= max_x && position.y >= min_y && position.y <= max_y {
+        let min_x = self
+            .corners
+            .iter()
+            .map(|p| p.x)
+            .fold(f32::INFINITY, f32::min);
+        let max_x = self
+            .corners
+            .iter()
+            .map(|p| p.x)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let min_y = self
+            .corners
+            .iter()
+            .map(|p| p.y)
+            .fold(f32::INFINITY, f32::min);
+        let max_y = self
+            .corners
+            .iter()
+            .map(|p| p.y)
+            .fold(f32::NEG_INFINITY, f32::max);
+        if position.x >= min_x && position.x <= max_x && position.y >= min_y && position.y <= max_y
+        {
             return Some(GizmoMode::Move);
         }
         None
@@ -195,11 +218,7 @@ impl CanvasView<'_> {
 
         // Background
         let [r, g, b, a] = canvas.background_color();
-        frame.fill_rectangle(
-            Point::ORIGIN,
-            bounds.size(),
-            iced::Color { r, g, b, a },
-        );
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), iced::Color { r, g, b, a });
 
         self.draw_grid(frame, canvas, viewport, bounds);
 
@@ -337,10 +356,7 @@ impl CanvasView<'_> {
             }
             EngineGeometry::Text(text) => {
                 let origin = to_screen(canvas, viewport, text.position);
-                let mut color = text
-                    .fill
-                    .map(theme::to_iced)
-                    .unwrap_or(iced::Color::BLACK);
+                let mut color = text.fill.map(theme::to_iced).unwrap_or(iced::Color::BLACK);
                 color.a *= layer_opacity;
                 frame.fill_text(canvas::Text {
                     content: text.content.clone(),
@@ -358,12 +374,14 @@ impl CanvasView<'_> {
                     let min = to_screen(canvas, viewport, image.rect.min);
                     let max = to_screen(canvas, viewport, image.rect.max);
                     let origin = Point::new(min.x.min(max.x), min.y.min(max.y));
-                    let size = iced::Size::new(
-                        (max.x - min.x).abs(),
-                        (max.y - min.y).abs(),
-                    );
+                    let size = iced::Size::new((max.x - min.x).abs(), (max.y - min.y).abs());
                     frame.draw_image(
-                        Rectangle { x: origin.x, y: origin.y, width: size.width, height: size.height },
+                        Rectangle {
+                            x: origin.x,
+                            y: origin.y,
+                            width: size.width,
+                            height: size.height,
+                        },
                         &entry.handle,
                     );
                 }
@@ -380,9 +398,7 @@ impl CanvasView<'_> {
             let size = iced::Size::new((p2.x - p1.x).abs() + 8.0, (p2.y - p1.y).abs() + 8.0);
             frame.stroke(
                 &Path::rectangle(origin, size),
-                Stroke::default()
-                    .with_width(1.5)
-                    .with_color(theme::ACCENT),
+                Stroke::default().with_width(1.5).with_color(theme::ACCENT),
             );
         }
     }
@@ -396,9 +412,7 @@ impl CanvasView<'_> {
         viewport: CanvasViewport,
     ) {
         let zoom = canvas.camera().zoom as f32;
-        let accent = Stroke::default()
-            .with_width(1.5)
-            .with_color(theme::ACCENT);
+        let accent = Stroke::default().with_width(1.5).with_color(theme::ACCENT);
 
         match &canvas.state().tool_state {
             ToolState::Drawing { points, .. } => {
@@ -423,7 +437,9 @@ impl CanvasView<'_> {
                     finish,
                     ..creative_geometry::StrokeStyle::default()
                 };
-                let segments = creative_geometry::smooth_segments(points);
+                // Same curve the commit path paints (hand-drawn wobble included)
+                let segments =
+                    creative_geometry::hand_drawn_segments(points, self.state.hand_drawn);
                 stroke_with_finish(frame, canvas, viewport, &segments, &style, zoom, 1.0);
             }
             ToolState::CreatingShape {
@@ -477,9 +493,7 @@ impl CanvasView<'_> {
 
     /// Draw the transform gizmo over the current selection
     fn draw_gizmo(&self, frame: &mut Frame, gizmo: GizmoScreen) {
-        let accent = Stroke::default()
-            .with_width(1.5)
-            .with_color(theme::ACCENT);
+        let accent = Stroke::default().with_width(1.5).with_color(theme::ACCENT);
 
         // Selection boundary
         let [tl, tr, br, bl] = gizmo.corners;
@@ -524,7 +538,9 @@ impl CanvasView<'_> {
         };
 
         // Get the selection transform (from first selected object) for rotation
-        let selection_transform = canvas.selection_transform().unwrap_or(creative_domain::Transform2D::IDENTITY);
+        let selection_transform = canvas
+            .selection_transform()
+            .unwrap_or(creative_domain::Transform2D::IDENTITY);
 
         // World-space corners of the axis-aligned bounds
         let world_corners = [
@@ -603,11 +619,7 @@ fn ellipse_path(origin: Point, size: Size) -> Path {
 }
 
 /// World -> screen conversion for a canvas
-fn to_screen(
-    canvas: &creative_canvas::Canvas,
-    viewport: CanvasViewport,
-    world: Point2,
-) -> Point {
+fn to_screen(canvas: &creative_canvas::Canvas, viewport: CanvasViewport, world: Point2) -> Point {
     let screen = canvas.world_to_screen(world, viewport);
     Point::new(screen.x as f32, screen.y as f32)
 }
@@ -695,26 +707,18 @@ fn stroke_with_finish(
             let path = path_to_iced_offset(canvas, viewport, segments, 0.0, 0.0);
             frame.stroke(
                 &path,
-                Stroke::default()
-                    .with_width(width * 1.35)
-                    .with_color(under),
+                Stroke::default().with_width(width * 1.35).with_color(under),
             );
             // Main pass
             let mut main = base;
             main.a *= 0.8 * alpha;
-            frame.stroke(
-                &path,
-                Stroke::default().with_width(width).with_color(main),
-            );
+            frame.stroke(&path, Stroke::default().with_width(width).with_color(main));
         }
         StrokeFinish::Pen => {
             let mut color = base;
             color.a *= alpha;
             let path = path_to_iced_offset(canvas, viewport, segments, 0.0, 0.0);
-            frame.stroke(
-                &path,
-                Stroke::default().with_width(width).with_color(color),
-            );
+            frame.stroke(&path, Stroke::default().with_width(width).with_color(color));
         }
     }
 }

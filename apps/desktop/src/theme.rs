@@ -27,6 +27,10 @@ pub const ACCENT: Color = Color::from_rgb8(0x3B, 0x82, 0xF6);
 pub const WHEEL_BG: Color = Color::from_rgb8(0x2F, 0x2B, 0x26);
 /// Tool wheel glyph colour
 pub const WHEEL_GLYPH: Color = Color::from_rgb8(0xF5, 0xF1, 0xE8);
+/// MorningDAW-style wedge highlight for the hovered/active radial slot
+pub const WHEEL_ACCENT: Color = Color::from_rgb8(0xE8, 0x8A, 0x2E);
+/// Radial wheel disc background (the pie the slots sit on)
+pub const WHEEL_DISC: Color = Color::from_rgba(0.16, 0.15, 0.14, 0.97);
 
 /// Default theme: light paper workspace
 pub fn theme(_state: &crate::state::AppState) -> Theme {
@@ -52,12 +56,15 @@ pub fn panel_style(_theme: &Theme) -> container::Style {
     }
 }
 
-/// Style for the round dark tool-wheel buttons
-pub fn wheel_slot_style(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+/// Style for the round dark radial-wheel slot buttons
+pub fn wheel_slot_style(
+    active: bool,
+    hovered: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, _status| {
-        if active {
+        if active || hovered {
             button::Style {
-                background: Some(Background::Color(ACCENT)),
+                background: Some(Background::Color(WHEEL_ACCENT)),
                 text_color: Color::WHITE,
                 border: Border {
                     color: Color::WHITE,
@@ -112,9 +119,7 @@ pub fn wheel_hub_style(_theme: &Theme) -> container::Style {
 
 /// Colourize a bundled Lucide glyph (they use `currentColor`)
 pub fn icon_style(color: Color) -> impl Fn(&Theme, svg::Status) -> svg::Style {
-    move |_theme, _status| svg::Style {
-        color: Some(color),
-    }
+    move |_theme, _status| svg::Style { color: Some(color) }
 }
 
 /// Convert a domain colour into an iced colour
