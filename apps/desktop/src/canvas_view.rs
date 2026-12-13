@@ -59,9 +59,31 @@ impl canvas::Program<Message> for CanvasView<'_> {
         let world = Point2::new(position.x as f64, position.y as f64);
 
         match event {
-            // MorningDAW-style: right-click summons the radial wheel here
+            // Right-click on an object opens its context menu there;
+            // right-click on empty canvas summons the radial wheel.
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
-                Some(publish_message(Message::WheelOpenAt(position.x, position.y)).and_capture())
+                let hit = self.state.document.and_then(|doc| {
+                    let doc_state = self.state.engine.document(doc)?;
+                    let viewport = CanvasViewport {
+                        width: bounds.width as u32,
+                        height: bounds.height as u32,
+                        scale_factor: 1.0,
+                    };
+                    doc_state
+                        .canvas
+                        .hit_test(Point2::new(position.x as f64, position.y as f64), viewport)
+                });
+                match hit {
+                    Some(object_id) => Some(
+                        publish_message(Message::ObjectContextAt(
+                            object_id, position.x, position.y,
+                        ))
+                        .and_capture(),
+                    ),
+                    None => Some(
+                        publish_message(Message::WheelOpenAt(position.x, position.y)).and_capture(),
+                    ),
+                }
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 // A press on the transform gizmo (move/scale/rotate) takes
@@ -222,10 +244,11 @@ impl CanvasView<'_> {
 
         self.draw_grid(frame, canvas, viewport, bounds);
 
-        // Draw objects in painter's order: render_layers returns layers in
-        // render order (top-to-bottom) with effective visibility/opacity.
-        // We paint from the bottom of the list upward (bottom layer first).
-        for render_layer in doc_state.layer_tree.render_layers().iter().rev() {
+        // Draw objects in painter's order: render_layers is documented
+        // bottom→top, so paint in that order — bottom layer first, top
+        // layer last (on top), Photoshop-style. (This was reversed:
+        // the bottom layer used to paint over everything else.)
+        for render_layer in doc_state.layer_tree.render_layers().iter() {
             if !render_layer.visible {
                 continue;
             }
@@ -248,7 +271,11 @@ impl CanvasView<'_> {
         }
     }
 
-    /// Draw the grid, if enabled and dense enough to be readable
+    /// Draw the active grid flavour, if enabled and readable.
+    ///
+    /// Square/Dot/Lined/Isometric are drafting grids in world space;
+    /// OnePoint/TwoPoint are perspective grids: rays converging on
+    /// vanishing point(s) sitting on the horizon through the view centre.
     fn draw_grid(
         &self,
         frame: &mut Frame,
@@ -262,8 +289,6 @@ impl CanvasView<'_> {
 
         let spacing = canvas.grid_spacing();
         let zoom = canvas.camera().zoom;
-
-        // Skip the grid when each cell would be smaller than a few pixels
         let screen_spacing = spacing * zoom;
         if screen_spacing < 6.0 {
             return;
@@ -273,7 +298,6 @@ impl CanvasView<'_> {
         let color = iced::Color { r, g, b, a };
         let stroke = Stroke::default().with_width(1.0).with_color(color);
 
-        // Visible world-space rectangle
         let top_left = canvas.screen_to_world(Point2::new(0.0, 0.0), viewport);
         let bottom_right = canvas.screen_to_world(
             Point2::new(bounds.width as f64, bounds.height as f64),
@@ -283,23 +307,121 @@ impl CanvasView<'_> {
         let max_x = top_left.x.max(bottom_right.x);
         let min_y = top_left.y.min(bottom_right.y);
         let max_y = top_left.y.max(bottom_right.y);
-
         let to_screen = |p: Point2| to_screen(canvas, viewport, p);
+        let line = |frame: &mut Frame, a: Point2, b: Point2| {
+            frame.stroke(&Path::line(to_screen(a), to_screen(b)), stroke);
+        };
 
-        let mut x = (min_x / spacing).floor() * spacing;
-        while x <= max_x {
-            let a = to_screen(Point2::new(x, min_y));
-            let b = to_screen(Point2::new(x, max_y));
-            frame.stroke(&Path::line(a, b), stroke);
-            x += spacing;
-        }
-
-        let mut y = (min_y / spacing).floor() * spacing;
-        while y <= max_y {
-            let a = to_screen(Point2::new(min_x, y));
-            let b = to_screen(Point2::new(max_x, y));
-            frame.stroke(&Path::line(a, b), stroke);
-            y += spacing;
+        use creative_canvas::GridType;
+        match canvas.grid_type() {
+            GridType::Square => {
+                let mut x = (min_x / spacing).floor() * spacing;
+                while x <= max_x {
+                    line(frame, Point2::new(x, min_y), Point2::new(x, max_y));
+                    x += spacing;
+                }
+                let mut y = (min_y / spacing).floor() * spacing;
+                while y <= max_y {
+                    line(frame, Point2::new(min_x, y), Point2::new(max_x, y));
+                    y += spacing;
+                }
+            }
+            GridType::Dot => {
+                if screen_spacing < 9.0 {
+                    return;
+                }
+                let mut y = (min_y / spacing).floor() * spacing;
+                while y <= max_y {
+                    let mut x = (min_x / spacing).floor() * spacing;
+                    while x <= max_x {
+                        frame.fill(&Path::circle(to_screen(Point2::new(x, y)), 1.6), color);
+                        x += spacing;
+                    }
+                    y += spacing;
+                }
+            }
+            GridType::Lined => {
+                let mut y = (min_y / spacing).floor() * spacing;
+                while y <= max_y {
+                    line(frame, Point2::new(min_x, y), Point2::new(max_x, y));
+                    y += spacing;
+                }
+            }
+            GridType::Isometric => {
+                // Three line families 60° apart, clipped by extending
+                // each line well past the visible rectangle.
+                let diag = ((max_x - min_x).powi(2) + (max_y - min_y).powi(2)).sqrt();
+                for dir in [(0.0, 1.0), (0.5, 0.866_025_4), (-0.5, 0.866_025_4)] {
+                    let n = (-dir.1, dir.0);
+                    let corners = [
+                        (min_x, min_y),
+                        (min_x, max_y),
+                        (max_x, min_y),
+                        (max_x, max_y),
+                    ];
+                    let mut lo = f64::INFINITY;
+                    let mut hi = f64::NEG_INFINITY;
+                    for (cx, cy) in corners {
+                        let v = n.0 * cx + n.1 * cy;
+                        lo = lo.min(v);
+                        hi = hi.max(v);
+                    }
+                    let mut k = (lo / spacing).floor() * spacing;
+                    while k <= hi {
+                        let base = Point2::new(n.0 * k, n.1 * k);
+                        let a = Point2::new(base.x - dir.0 * diag, base.y - dir.1 * diag);
+                        let b = Point2::new(base.x + dir.0 * diag, base.y + dir.1 * diag);
+                        line(frame, a, b);
+                        k += spacing;
+                    }
+                }
+            }
+            GridType::OnePoint | GridType::TwoPoint => {
+                let centre = canvas.screen_to_world(
+                    Point2::new(bounds.width as f64 / 2.0, bounds.height as f64 / 2.0),
+                    viewport,
+                );
+                let horizon_y = centre.y;
+                let width = (max_x - min_x).abs().max(1.0);
+                let diag = ((max_x - min_x).powi(2) + (max_y - min_y).powi(2)).sqrt() * 1.2;
+                // Horizon line
+                line(
+                    frame,
+                    Point2::new(min_x, horizon_y),
+                    Point2::new(max_x, horizon_y),
+                );
+                let fan = |frame: &mut Frame, vp: Point2, a0: f64, a1: f64, steps: usize| {
+                    for i in 0..=steps {
+                        let ang = a0 + (a1 - a0) * i as f64 / steps as f64;
+                        let end = Point2::new(vp.x + diag * ang.cos(), vp.y + diag * ang.sin());
+                        line(frame, vp, end);
+                    }
+                };
+                match canvas.grid_type() {
+                    GridType::OnePoint => {
+                        fan(frame, centre, 0.0, std::f64::consts::TAU, 40);
+                    }
+                    _ => {
+                        let left_vp = Point2::new(min_x - width * 0.4, horizon_y);
+                        let right_vp = Point2::new(max_x + width * 0.4, horizon_y);
+                        // Rays fanning inward from each vanishing point
+                        fan(
+                            frame,
+                            left_vp,
+                            -std::f64::consts::FRAC_PI_3,
+                            std::f64::consts::FRAC_PI_3,
+                            26,
+                        );
+                        fan(
+                            frame,
+                            right_vp,
+                            std::f64::consts::PI - std::f64::consts::FRAC_PI_3,
+                            std::f64::consts::PI + std::f64::consts::FRAC_PI_3,
+                            26,
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -761,8 +883,29 @@ fn shape_to_iced(
     match shape_type {
         GeometryShapeType::Ellipse => ellipse_path(origin, size),
         GeometryShapeType::Line => Path::line(p1, p2),
+        GeometryShapeType::Polygon { sides } | GeometryShapeType::Star { points: sides, .. } => {
+            polygon_path(origin, size, sides.max(3))
+        }
         _ => Path::rectangle(origin, size),
     }
+}
+
+/// Regular polygon centred in a rect (Polygon tool + previews).
+fn polygon_path(origin: Point, size: Size, sides: u32) -> Path {
+    let center = Point::new(origin.x + size.width / 2.0, origin.y + size.height / 2.0);
+    let radius = size.width.min(size.height) / 2.0;
+    Path::new(|builder| {
+        for i in 0..sides {
+            let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * i as f32 / sides as f32;
+            let p = Point::new(center.x + radius * a.cos(), center.y + radius * a.sin());
+            if i == 0 {
+                builder.move_to(p);
+            } else {
+                builder.line_to(p);
+            }
+        }
+        builder.close();
+    })
 }
 
 /// Convert a shape tool preview into an iced path

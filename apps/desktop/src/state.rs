@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use creative_application::{AppConfig, Application};
 use creative_canvas::Tool;
-use creative_domain::{Color, DocumentId, LayerId};
+use creative_domain::{Color, DocumentId, LayerId, ObjectId};
 
 use crate::theme;
 
@@ -93,6 +93,12 @@ pub struct AppState {
     pub window_id: Option<iced::window::Id>,
     /// Size of the canvas area in logical pixels
     pub canvas_size: (f32, f32),
+    /// In-progress layer-row drag (grip icon before the eye)
+    pub layer_drag: Option<LayerDrag>,
+    /// Right-click object context menu: (object, screen position)
+    pub context_menu: Option<(ObjectId, (f32, f32))>,
+    /// Per-image colour-grading adjustments, keyed by object id
+    pub image_adjustments: std::collections::HashMap<ObjectId, ImageAdjustment>,
     /// Last status message shown in the title bar
     pub status: String,
 }
@@ -111,14 +117,55 @@ pub struct MediaPayload {
     pub is_video: bool,
 }
 
+/// Simple colour grading for an imported image (context menu sliders).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ImageAdjustment {
+    /// Saturation multiplier: 0 = greyscale, 1 = original, 2 = vivid
+    pub saturation: f32,
+    /// Brightness offset -1.0..=1.0
+    pub brightness: f32,
+    /// Per-channel tint offsets -0.5..=0.5 (added to R/G/B)
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+}
+
+impl Default for ImageAdjustment {
+    fn default() -> Self {
+        Self {
+            saturation: 1.0,
+            brightness: 0.0,
+            tint_r: 0.0,
+            tint_g: 0.0,
+            tint_b: 0.0,
+        }
+    }
+}
+
 /// A cached imported image, keyed by its engine image id
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct ImageEntry {
     /// Decoded pixels for iced's image renderer
     pub handle: iced::widget::image::Handle,
+    /// Original (unadjusted) RGBA8 pixels, for grading + cache rebuilds
+    pub rgba: std::sync::Arc<[u8]>,
     pub width: u32,
     pub height: u32,
+}
+
+/// Drag state for reordering a layer row by its grip icon.
+#[derive(Debug, Clone, Copy)]
+pub struct LayerDrag {
+    pub layer_id: LayerId,
+    /// First move point after the press (None until the mouse moves)
+    pub start_y: Option<f32>,
+    /// Latest pointer y during the drag
+    pub last_y: f32,
+    /// Sibling index/count at press time (bottom→top)
+    pub sibling_index: usize,
+    pub sibling_count: usize,
+    pub moved: bool,
 }
 
 /// Drag state for moving the tool wheel around the workspace
@@ -260,7 +307,7 @@ impl AppState {
             palette_pos: (88.0, 120.0),
             palette_drag: None,
             panel_resize: None,
-            wheel_pos: (64.0, 140.0),
+            wheel_pos: (122.0, 190.0),
             wheel_drag: None,
             gizmo_drag: None,
             image_handles: std::collections::HashMap::new(),
@@ -272,6 +319,9 @@ impl AppState {
             splash: Some(0.0),
             window_id: None,
             canvas_size: (1280.0, 800.0),
+            layer_drag: None,
+            context_menu: None,
+            image_adjustments: std::collections::HashMap::new(),
             status: String::from("Ready"),
         }
     }

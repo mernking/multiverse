@@ -86,10 +86,11 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     // A slim status pill (bottom-left) keeps doc name / zoom / status visible.
     let mut layers = vec![
         crate::canvas_view::CanvasView::view(state),
-        layers_panel(state),  // Bottom-most floating panel
-        copic_palette(state), // Palette above layers panel
-        tool_wheel(state),    // Radial wheel (with leaf panels) above palette
-        status_pill(state),   // Status always on top
+        layers_panel(state),        // Bottom-most floating panel
+        copic_palette(state),       // Palette above layers panel
+        tool_wheel(state),          // Radial wheel (with leaf panels) above palette
+        object_context_menu(state), // Right-click object menu on top
+        status_pill(state),         // Status always on top
     ];
     if let Some(overlay) = wheel_drag_overlay(state) {
         layers.push(overlay);
@@ -98,6 +99,9 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         layers.push(overlay);
     }
     if let Some(overlay) = panel_resize_overlay(state) {
+        layers.push(overlay);
+    }
+    if let Some(overlay) = layer_drag_overlay(state) {
         layers.push(overlay);
     }
     // Note: layers_panel must NOT be opaque() because it contains live
@@ -155,9 +159,9 @@ fn status_pill(state: &AppState) -> Element<'_, Message> {
 /// Every button sits in its own `pin` so only the button itself
 /// intercepts pointer events; the rest of the window stays live.
 fn tool_wheel(state: &AppState) -> Element<'_, Message> {
-    const RADIUS: f32 = 66.0;
-    const HUB_SIZE: f32 = 56.0;
-    const SLOT_SIZE: f32 = 34.0;
+    const RADIUS: f32 = 84.0;
+    const HUB_SIZE: f32 = 64.0;
+    const SLOT_SIZE: f32 = 42.0;
     const DISC_SIZE: f32 = (RADIUS + SLOT_SIZE * 0.62) * 2.0;
 
     let (cx, cy) = state.wheel_pos;
@@ -168,7 +172,7 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
         // gaps over a dark disc. Hovered slice = orange, active = blue.
         // Slices bloom outward with the same staggered progress as the
         // slot buttons, which sit transparently on top of their slice.
-        use iced::widget::canvas::{Canvas, Frame, Geometry, Path, Program, Text};
+        use iced::widget::canvas::{Canvas, Frame, Geometry, Path, Program, Stroke, Text};
         use iced::{mouse, Point, Rectangle, Renderer};
 
         struct Wedge {
@@ -184,6 +188,7 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
             wedges: Vec<Wedge>,
             disc_radius: f32,
             global_progress: f32,
+            active_color: Color,
         }
 
         impl<Message> Program<Message> for WheelDisc {
@@ -203,7 +208,7 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
                 if disc_r > 1.0 {
                     frame.fill(&Path::circle(center, disc_r), theme::WHEEL_DISC);
                 }
-                const R_IN: f32 = 31.0;
+                const R_IN: f32 = 35.0;
                 for wedge in &self.wedges {
                     if wedge.progress <= 0.01 {
                         continue;
@@ -249,7 +254,7 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
                             content: wedge.label.clone(),
                             position: Point::new(
                                 center.x + wedge.slot_offset.0,
-                                center.y + wedge.slot_offset.1 + 15.0,
+                                center.y + wedge.slot_offset.1 + 19.0,
                             ),
                             size: iced::Pixels(9.5),
                             color,
@@ -257,6 +262,16 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
                             ..Text::default()
                         });
                     }
+                }
+                // Outer ring in the ACTIVE brush colour, so the current
+                // colour is readable from the wheel at a glance.
+                if disc_r > 1.0 {
+                    frame.stroke(
+                        &Path::circle(center, disc_r - 1.5),
+                        Stroke::default()
+                            .with_width(3.0)
+                            .with_color(self.active_color),
+                    );
                 }
                 vec![frame.into_geometry()]
             }
@@ -266,13 +281,14 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
             crate::radial::slots(state.wheel_level, state.active_layer, state.brush_size);
         let count_now = slots_now.len();
         let step_now = 360.0 / count_now.max(1) as f32;
+        let spin = (1.0 - crate::radial::ease_out_cubic(state.wheel_anim)) * -55.0;
         let wedges: Vec<Wedge> = slots_now
             .iter()
             .enumerate()
             .map(|(index, slot)| {
                 let progress = crate::radial::slot_progress(state.wheel_anim, index, count_now);
                 let angle = -90.0_f32 + step_now * index as f32;
-                let rad = (angle - 35.0 * (1.0 - progress)).to_radians();
+                let rad = (angle + spin - 35.0 * (1.0 - progress)).to_radians();
                 let hovered = state.wheel_hover == Some(index);
                 let (_, active, enabled) = slot_message(state, slot);
                 let mut fill = if hovered {
@@ -300,6 +316,7 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
             wedges,
             disc_radius: DISC_SIZE / 2.0,
             global_progress: state.wheel_anim,
+            active_color: theme::to_iced(state.brush_color),
         })
         .width(DISC_SIZE)
         .height(DISC_SIZE);
@@ -312,43 +329,50 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
     }
 
     // Hub: press-drag moves the wheel; a plain click toggles it (root) or
-    // returns to root (submenu). See update.rs.
-    let (hub_title, hub_subtitle) = match state.wheel_level {
-        crate::message::WheelLevel::Root => (
-            tool_label(state.active_tool).to_string(),
-            state
-                .document
-                .and_then(|id| state.engine.document(id))
-                .map(|d| d.document.meta.name.clone())
-                .unwrap_or_default(),
-        ),
-        level => (
-            crate::radial::level_title(level).to_string(),
-            crate::radial::level_subtitle(level).to_string(),
-        ),
+    // returns to root (submenu). See update.rs. The hub shows the active
+    // tool/level ICON (names overflowed the centre) with a border in the
+    // active brush colour, like the disc ring.
+    let hub_icon_name = match state.wheel_level {
+        crate::message::WheelLevel::Root => active_tool_icon(state.active_tool),
+        level => crate::radial::level_icon(level),
     };
     let dots = if state.wheel_level == crate::message::WheelLevel::Root {
         "\u{25CF} \u{25CB}"
     } else {
         "\u{25CB} \u{25CF}"
     };
+    let active_color = theme::to_iced(state.brush_color);
     let hub = mouse_area(
         container(
             column![
-                text(hub_title).size(10).color(theme::WHEEL_GLYPH),
-                text(hub_subtitle)
-                    .size(8)
-                    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.55)),
+                svg(icons::icon(hub_icon_name))
+                    .width(26.0)
+                    .height(26.0)
+                    .style(theme::icon_style(theme::WHEEL_GLYPH)),
                 text(dots).size(7).color(theme::WHEEL_ACCENT),
             ]
-            .spacing(1)
+            .spacing(2)
             .align_x(alignment::Horizontal::Center),
         )
         .width(HUB_SIZE)
         .height(HUB_SIZE)
         .align_x(alignment::Horizontal::Center)
         .align_y(alignment::Vertical::Center)
-        .style(theme::wheel_hub_style),
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(iced::Background::Color(theme::WHEEL_BG)),
+            border: iced::Border {
+                color: active_color,
+                width: 2.0,
+                radius: (HUB_SIZE / 2.0).into(),
+            },
+            text_color: Some(theme::WHEEL_GLYPH),
+            shadow: iced::Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.22),
+                offset: iced::Vector::new(0.0, 2.0),
+                blur_radius: 6.0,
+            },
+            snap: false,
+        }),
     )
     .on_press(Message::WheelPress)
     .on_move(|point| Message::WheelDrag(point.x, point.y))
@@ -367,10 +391,11 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
     if state.wheel_open {
         let slots = crate::radial::slots(state.wheel_level, state.active_layer, state.brush_size);
         let count = slots.len();
+        let spin = (1.0 - crate::radial::ease_out_cubic(state.wheel_anim)) * -55.0;
         for (index, slot) in slots.iter().enumerate() {
             let progress = crate::radial::slot_progress(state.wheel_anim, index, count);
             let step = 360.0 / count.max(1) as f32;
-            let angle = -90.0_f32 + step * index as f32;
+            let angle = -90.0_f32 + step * index as f32 + spin;
             // Slots swirl slightly into place as they bloom outward.
             let rad = (angle - 35.0 * (1.0 - progress)).to_radians();
             let sx = cx + RADIUS * progress * rad.cos();
@@ -457,7 +482,8 @@ fn tool_wheel(state: &AppState) -> Element<'_, Message> {
                 Some(index) => {
                     let progress = crate::radial::slot_progress(state.wheel_anim, index, count);
                     let step = 360.0 / count.max(1) as f32;
-                    let angle = -90.0_f32 + step * index as f32;
+                    let spin = (1.0 - crate::radial::ease_out_cubic(state.wheel_anim)) * -55.0;
+                    let angle = -90.0_f32 + step * index as f32 + spin;
                     let rad = (angle - 35.0 * (1.0 - progress)).to_radians();
                     let (dir_x, dir_y) = (rad.cos(), rad.sin());
                     let sx = cx + RADIUS * progress * dir_x;
@@ -516,7 +542,18 @@ fn slot_message(state: &AppState, slot: &crate::radial::Slot) -> (Option<Message
             active_preset_name(state) == *name,
             true,
         ),
-        SlotAction::Msg(message) => (message.clone(), false, message.is_some()),
+        SlotAction::Msg(message) => {
+            // Highlight the currently active grid type in the Grids level.
+            let grid_active = match message {
+                Some(Message::SetGridType(gt)) => state
+                    .document
+                    .and_then(|id| state.engine.document(id))
+                    .map(|doc| doc.canvas.grid_type() == *gt)
+                    .unwrap_or(false),
+                _ => false,
+            };
+            (message.clone(), grid_active, message.is_some())
+        }
     }
 }
 
@@ -536,7 +573,31 @@ fn active_preset_name(state: &AppState) -> String {
         .unwrap_or_default()
 }
 
+/// Hub icon for a tool (the centre shows icons, not names).
+fn active_tool_icon(tool: creative_canvas::Tool) -> &'static str {
+    use creative_canvas::{ShapeTool, Tool};
+    match tool {
+        Tool::Select => "mouse-pointer",
+        Tool::Pan => "hand",
+        Tool::Pen => "pen-tool",
+        Tool::Pencil => "pencil",
+        Tool::Brush => "brush",
+        Tool::Eraser => "eraser",
+        Tool::Shape(ShapeTool::Rectangle) => "square",
+        Tool::Shape(ShapeTool::Ellipse) => "circle",
+        Tool::Shape(ShapeTool::Line) => "slash",
+        Tool::Shape(ShapeTool::Polygon) => "triangle",
+        Tool::Shape(ShapeTool::Path) => "pen-line",
+        Tool::Measure => "ruler",
+        Tool::Text => "type",
+        Tool::Eyedropper => "pipette",
+        Tool::Zoom => "zoom-in",
+        Tool::Rotate => "rotate-ccw",
+    }
+}
+
 /// Short hub label for a tool.
+#[allow(dead_code)]
 fn tool_label(tool: creative_canvas::Tool) -> &'static str {
     use creative_canvas::{ShapeTool, Tool};
     match tool {
@@ -991,6 +1052,329 @@ fn palette_drag_overlay(state: &AppState) -> Option<Element<'_, Message>> {
     })
 }
 
+/// Right-click object context menu: move to layer, recolour vector
+/// objects, grade imported images (saturation/brightness/RGB tint),
+/// and delete. Opened from `ObjectContextAt` (canvas right-click hit).
+fn object_context_menu(state: &AppState) -> Element<'_, Message> {
+    let Some((object_id, (mx, my))) = state.context_menu else {
+        return space::horizontal().width(0.0).height(0.0).into();
+    };
+    let Some(document) = state.document else {
+        return space::horizontal().width(0.0).height(0.0).into();
+    };
+    let Some(doc_state) = state.engine.document(document) else {
+        return space::horizontal().width(0.0).height(0.0).into();
+    };
+    let Some(geometry) = doc_state.canvas.geometries().get(&object_id) else {
+        return space::horizontal().width(0.0).height(0.0).into();
+    };
+
+    let (kind, is_image) = match geometry {
+        creative_geometry::Geometry::Image(_) => ("Image", true),
+        creative_geometry::Geometry::Path(_) => ("Stroke", false),
+        creative_geometry::Geometry::Shape(_) => ("Shape", false),
+        creative_geometry::Geometry::Text(_) => ("Text", false),
+        creative_geometry::Geometry::Group(_) => ("Group", false),
+    };
+    let current_layer = doc_state
+        .layer_tree
+        .all_layers()
+        .iter()
+        .find(|l| l.object_ids.contains(&object_id))
+        .map(|l| (l.id, l.name.clone()));
+
+    let mut sections: Vec<Element<'_, Message>> = Vec::new();
+
+    // Header
+    sections.push(
+        row![
+            text(kind).size(12).color(theme::TEXT),
+            text(
+                current_layer
+                    .as_ref()
+                    .map(|(_, n)| n.clone())
+                    .unwrap_or_default()
+            )
+            .size(10)
+            .color(theme::TEXT_MUTED),
+            space::horizontal().width(Length::Fill),
+            icon_button("x", Message::ContextClose, false),
+        ]
+        .spacing(6)
+        .align_y(alignment::Vertical::Center)
+        .into(),
+    );
+
+    if is_image {
+        // Colour grading sliders (simple saturation / brightness / RGB tint)
+        let adj = state
+            .image_adjustments
+            .get(&object_id)
+            .copied()
+            .unwrap_or_default();
+        let slider_row =
+            |label: &'static str,
+             value: String,
+             range: std::ops::RangeInclusive<f32>,
+             current: f32,
+             make: fn(crate::state::ImageAdjustment, f32) -> crate::state::ImageAdjustment|
+             -> Element<'_, Message> {
+                row![
+                    text(label).size(11).color(theme::TEXT_MUTED).width(82),
+                    slider(range, current, move |v| Message::ImageAdjust(
+                        object_id,
+                        make(adj, v)
+                    ))
+                    .width(Length::Fill)
+                    .step(0.05),
+                    text(value).size(10).color(theme::TEXT).width(40),
+                ]
+                .spacing(8)
+                .align_y(alignment::Vertical::Center)
+                .into()
+            };
+        sections.push(
+            text("Colour grading")
+                .size(11)
+                .color(theme::TEXT_MUTED)
+                .into(),
+        );
+        sections.push(slider_row(
+            "Saturation",
+            format!("{:.0}%", adj.saturation * 100.0),
+            0.0..=2.0,
+            adj.saturation,
+            |mut a, v| {
+                a.saturation = v;
+                a
+            },
+        ));
+        sections.push(slider_row(
+            "Brightness",
+            format!("{:+.0}", adj.brightness * 100.0),
+            -1.0..=1.0,
+            adj.brightness,
+            |mut a, v| {
+                a.brightness = v;
+                a
+            },
+        ));
+        sections.push(slider_row(
+            "Tint R",
+            format!("{:+.0}", adj.tint_r * 100.0),
+            -0.5..=0.5,
+            adj.tint_r,
+            |mut a, v| {
+                a.tint_r = v;
+                a
+            },
+        ));
+        sections.push(slider_row(
+            "Tint G",
+            format!("{:+.0}", adj.tint_g * 100.0),
+            -0.5..=0.5,
+            adj.tint_g,
+            |mut a, v| {
+                a.tint_g = v;
+                a
+            },
+        ));
+        sections.push(slider_row(
+            "Tint B",
+            format!("{:+.0}", adj.tint_b * 100.0),
+            -0.5..=0.5,
+            adj.tint_b,
+            |mut a, v| {
+                a.tint_b = v;
+                a
+            },
+        ));
+        sections.push(
+            button(text("Reset grading").size(11).color(theme::TEXT))
+                .padding([4.0, 10.0])
+                .style(
+                    |_theme: &iced::Theme, status: button::Status| button::Style {
+                        background: Some(iced::Background::Color(match status {
+                            button::Status::Hovered | button::Status::Pressed => {
+                                Color::from_rgba(0.0, 0.0, 0.0, 0.08)
+                            }
+                            _ => Color::TRANSPARENT,
+                        })),
+                        text_color: theme::TEXT,
+                        border: iced::Border {
+                            color: theme::PANEL_BORDER,
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        },
+                        shadow: Default::default(),
+                        snap: false,
+                    },
+                )
+                .on_press(Message::ImageAdjust(object_id, Default::default()))
+                .into(),
+        );
+    } else {
+        // Vector recolour: quick swatches + native picker
+        const QUICK: [(u8, u8, u8); 8] = [
+            (0xE5, 0x39, 0x35),
+            (0xFB, 0x8C, 0x00),
+            (0xFD, 0xD8, 0x16),
+            (0x43, 0xA0, 0x47),
+            (0x1E, 0x6F, 0xEB),
+            (0x8E, 0x24, 0xAA),
+            (0x00, 0x00, 0x00),
+            (0xFF, 0xFF, 0xFF),
+        ];
+        let mut swatches = row![].spacing(5);
+        for (r, g, b) in QUICK {
+            let color = crate::copic::to_color(r, g, b);
+            swatches = swatches.push(
+                mouse_area(
+                    container(space::horizontal().height(20.0))
+                        .width(20.0)
+                        .style(move |_theme| iced::widget::container::Style {
+                            background: Some(iced::Background::Color(theme::to_iced(color))),
+                            border: iced::Border {
+                                color: theme::PANEL_BORDER,
+                                width: 1.0,
+                                radius: 5.0.into(),
+                            },
+                            text_color: None,
+                            shadow: Default::default(),
+                            snap: false,
+                        }),
+                )
+                .on_press(Message::ObjectSetColor(object_id, color)),
+            );
+        }
+        sections.push(text("Colour").size(11).color(theme::TEXT_MUTED).into());
+        sections.push(swatches.into());
+        sections.push(
+            button(text("Custom colour…").size(11).color(theme::TEXT))
+                .padding([4.0, 10.0])
+                .style(
+                    |_theme: &iced::Theme, status: button::Status| button::Style {
+                        background: Some(iced::Background::Color(match status {
+                            button::Status::Hovered | button::Status::Pressed => {
+                                Color::from_rgba(0.0, 0.0, 0.0, 0.08)
+                            }
+                            _ => Color::TRANSPARENT,
+                        })),
+                        text_color: theme::TEXT,
+                        border: iced::Border {
+                            color: theme::PANEL_BORDER,
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        },
+                        shadow: Default::default(),
+                        snap: false,
+                    },
+                )
+                .on_press(Message::ObjectPickColor(object_id))
+                .into(),
+        );
+    }
+
+    // Move to layer (top layer first, like the layers panel)
+    sections.push(
+        text("Move to layer")
+            .size(11)
+            .color(theme::TEXT_MUTED)
+            .into(),
+    );
+    let root = doc_state.layer_tree.root_id();
+    for layer in doc_state.layer_tree.render_layers().iter().rev() {
+        if layer.id == root {
+            continue;
+        }
+        let is_current = current_layer.as_ref().map(|(id, _)| *id) == Some(layer.id);
+        let label = if is_current {
+            format!("\u{25CF} {}", layer.name)
+        } else {
+            format!("   {}", layer.name)
+        };
+        sections.push(
+            button(text(label).size(11).color(theme::TEXT))
+                .padding([4.0, 8.0])
+                .width(Length::Fill)
+                .style(
+                    move |_theme: &iced::Theme, status: button::Status| button::Style {
+                        background: Some(iced::Background::Color(match status {
+                            button::Status::Hovered | button::Status::Pressed => Color::from_rgba(
+                                theme::ACCENT.r,
+                                theme::ACCENT.g,
+                                theme::ACCENT.b,
+                                0.12,
+                            ),
+                            _ => Color::TRANSPARENT,
+                        })),
+                        text_color: theme::TEXT,
+                        border: iced::Border {
+                            color: Color::TRANSPARENT,
+                            width: 0.0,
+                            radius: 6.0.into(),
+                        },
+                        shadow: Default::default(),
+                        snap: false,
+                    },
+                )
+                .on_press(Message::ObjectMoveToLayer(object_id, layer.id))
+                .into(),
+        );
+    }
+
+    // Delete
+    sections.push(
+        button(
+            row![
+                svg(icons::icon("trash"))
+                    .width(13.0)
+                    .height(13.0)
+                    .style(theme::icon_style(theme::ERROR)),
+                text("Delete").size(11).color(theme::ERROR),
+            ]
+            .spacing(6),
+        )
+        .padding([5.0, 10.0])
+        .width(Length::Fill)
+        .style(
+            |_theme: &iced::Theme, status: button::Status| button::Style {
+                background: Some(iced::Background::Color(match status {
+                    button::Status::Hovered | button::Status::Pressed => {
+                        Color::from_rgba(1.0, 0.2, 0.2, 0.18)
+                    }
+                    _ => Color::from_rgba(1.0, 0.2, 0.2, 0.08),
+                })),
+                text_color: theme::ERROR,
+                border: iced::Border {
+                    color: theme::ERROR,
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                shadow: Default::default(),
+                snap: false,
+            },
+        )
+        .on_press(Message::ObjectDelete(object_id))
+        .into(),
+    );
+
+    let panel = container(column(sections).spacing(8))
+        .padding(12)
+        .width(248)
+        .style(theme::panel_style);
+
+    let (px, py) = crate::radial::clamp_floating_pos(
+        mx,
+        my,
+        248.0,
+        400.0,
+        state.canvas_size.0,
+        state.canvas_size.1,
+    );
+    pin(opaque(panel)).x(px).y(py).into()
+}
+
 /// Layer Panel — Professional right-side workspace panel
 ///
 /// Implements the full Multiverse layer panel specification:
@@ -1014,12 +1398,12 @@ fn layers_panel(state: &AppState) -> Element<'_, Message> {
         return space::horizontal().width(0.0).height(0.0).into();
     };
 
-    // Stable geometry: width is clamped and the panel can never slide
-    // off-screen, whatever the window size or resize history.
+    // Stable geometry: width clamped, height = exact window height.
     let width = state.layer_panel_width.clamp(240.0, 420.0);
     let panel_x = (state.canvas_size.0 - width).max(0.0);
+    let panel_h = state.canvas_size.1.max(1.0);
 
-    let panel = container(
+    let content = container(
         column![
             layer_panel_header(state),
             layer_panel_search_filter(state),
@@ -1029,31 +1413,37 @@ fn layers_panel(state: &AppState) -> Element<'_, Message> {
         ]
         .spacing(0),
     )
-    .width(width)
-    // Explicit height, NOT Length::Fill: inside `pin`/`stack` the Fill
-    // height collapsed to ~0 (the panel background vanished and the
-    // rows spilled over the canvas while drawing / adding layers).
-    // The window height is known exactly from the canvas size.
-    .height(state.canvas_size.1.max(1.0))
-    .style(theme::panel_style);
+    .width((width - 8.0).max(120.0))
+    .height(panel_h)
+    .style(theme::panel_solid_style);
 
-    // Draggable resize edge on the panel's left border.
-    let resize_edge = mouse_area(container(
-        space::horizontal()
-            .width(8.0)
-            .height(state.canvas_size.1.max(1.0)),
-    ))
-    .on_press(Message::PanelResizePress)
-    .on_move(|point: iced::Point| Message::PanelResizeDrag(point.x))
-    .on_release(Message::PanelResizeRelease);
+    // Draggable resize edge on the panel's left border (inside the pin).
+    let resize_edge = mouse_area(container(space::horizontal().width(8.0).height(panel_h)))
+        .on_press(Message::PanelResizePress)
+        .on_move(|point: iced::Point| Message::PanelResizeDrag(point.x))
+        .on_release(Message::PanelResizeRelease);
 
-    // NOTE: Do NOT wrap in opaque() - the panel contains live thumbnails
-    // that must update during drawing. opaque() prevents re-rendering.
-    stack![
-        pin(panel).x(panel_x).y(0.0),
-        pin(resize_edge).x((panel_x - 4.0).max(0.0)).y(0.0),
-    ]
-    .into()
+    // Single opaque pin: wrapping in opaque() gives the panel its own
+    // layer in the window stack. Without it the panel background was
+    // lost behind the canvas layer (transparent panel, hidden features)
+    // — the always-visible top bar used the same opaque pattern.
+    // (Thumbnails still redraw: every pointer message rebuilds the view.)
+    pin(opaque(row![resize_edge, content]))
+        .x(panel_x)
+        .y(0.0)
+        .into()
+}
+
+/// Full-window transparent layer that keeps receiving pointer events while
+/// a layer row grip is being dragged (so the drag continues outside the grip)
+fn layer_drag_overlay(state: &AppState) -> Option<Element<'_, Message>> {
+    state.layer_drag.as_ref().map(|_| {
+        opaque(
+            mouse_area(space::horizontal().width(Length::Fill).height(Length::Fill))
+                .on_move(|point: iced::Point| Message::LayerGripDrag(point.y))
+                .on_release(Message::LayerGripRelease),
+        )
+    })
 }
 
 /// Full-window transparent layer that keeps receiving pointer events while
@@ -1565,6 +1955,28 @@ fn layer_row<'a>(
         space::horizontal().width(22).into()
     };
 
+    // Drag grip (before the eye): drag vertically to reorder the layer.
+    let is_dragging = state.layer_drag.map(|d| d.layer_id) == Some(id);
+    let grip_btn = mouse_area(
+        container(
+            svg(icons::icon("grip-vertical"))
+                .width(14.0)
+                .height(20.0)
+                .style(theme::icon_style(if is_dragging {
+                    theme::ACCENT
+                } else {
+                    theme::TEXT_MUTED
+                })),
+        )
+        .width(20)
+        .height(28)
+        .align_x(alignment::Horizontal::Center)
+        .align_y(alignment::Vertical::Center),
+    )
+    .on_press(Message::LayerGripPress(id))
+    .on_move(|point: iced::Point| Message::LayerGripDrag(point.y))
+    .on_release(Message::LayerGripRelease);
+
     let eye_btn = row_icon_button(
         if visible { "eye" } else { "eye-off" },
         if visible {
@@ -1599,8 +2011,8 @@ fn layer_row<'a>(
 
     // Thumbnail
     let thumb = container(crate::thumb::LayerThumb::view(state, id))
-        .width(32)
-        .height(24)
+        .width(44)
+        .height(28)
         .style(move |_theme| iced::widget::container::Style {
             background: Some(iced::Background::Color(Color::WHITE)),
             border: iced::Border {
@@ -1629,6 +2041,7 @@ fn layer_row<'a>(
     }
     row_children.extend([
         expand_btn,
+        grip_btn.into(),
         eye_btn,
         thumb.into(),
         container(text(display_name).size(11).color(theme::TEXT))

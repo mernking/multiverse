@@ -24,6 +24,24 @@ pub enum CanvasError {
     DocumentNotFound(DocumentId),
 }
 
+/// Drawing grid flavour (precision/perspective aids).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum GridType {
+    /// Square graph lines
+    #[default]
+    Square,
+    /// Dots at intersections
+    Dot,
+    /// Horizontal ruled lines
+    Lined,
+    /// Isometric (vertical + ±60° diagonals)
+    Isometric,
+    /// One vanishing point on the horizon (perspective)
+    OnePoint,
+    /// Two vanishing points on the horizon (perspective)
+    TwoPoint,
+}
+
 /// Canvas configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CanvasConfig {
@@ -42,6 +60,9 @@ pub struct CanvasConfig {
     /// pointer positions so strokes render as smooth curves (Concepts'
     /// "stroke smoothing" setting).
     pub stroke_smoothing: f32,
+    /// Active grid flavour (only drawn when `show_grid` is on)
+    #[serde(default)]
+    pub grid_type: GridType,
 }
 
 impl Default for CanvasConfig {
@@ -57,6 +78,7 @@ impl Default for CanvasConfig {
             infinite: true,
             bounds: None,
             stroke_smoothing: 0.4,
+            grid_type: GridType::Square,
         }
     }
 }
@@ -864,14 +886,22 @@ impl Canvas {
                 shape.stroke.as_ref().map(|s| s.color).or(shape.fill)
             }
             creative_geometry::Geometry::Text(text) => text.fill,
-            creative_geometry::Geometry::Image(_image) => {
-                // TODO: Sample from actual image pixels when needed.
-                // For now, imported images don't have a single "color" to pick.
-                // The eyedropper will work on vector strokes/shapes drawn on top of images.
-                None
+            creative_geometry::Geometry::Image(image) => {
+                let world = self.screen_to_world(screen_point, viewport);
+                image.color_at(world)
             }
             creative_geometry::Geometry::Group(_) => None,
         }
+        .or_else(|| {
+            // Fallback: the spatial hit may miss a large image (or hit a
+            // colourless object over it). Scan image geometries whose rect
+            // contains the point and sample the actual pixel there.
+            let world = self.screen_to_world(screen_point, viewport);
+            self.geometries.values().find_map(|g| match g {
+                creative_geometry::Geometry::Image(image) => image.color_at(world),
+                _ => None,
+            })
+        })
     }
 
     /// Feed a translated key into the active text draft.
@@ -940,6 +970,15 @@ impl Canvas {
     }
     pub fn set_stroke_smoothing(&mut self, smoothing: f32) {
         self.state.config.stroke_smoothing = smoothing.clamp(0.0, 0.95);
+    }
+    pub fn grid_type(&self) -> GridType {
+        self.state.config.grid_type
+    }
+    pub fn set_grid_type(&mut self, grid_type: GridType) {
+        self.state.config.grid_type = grid_type;
+        if grid_type != GridType::Square {
+            self.state.config.show_grid = true;
+        }
     }
 }
 

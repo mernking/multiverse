@@ -1307,6 +1307,21 @@ impl Application {
         image_id: uuid::Uuid,
         rect: Rect,
     ) -> Result<ObjectId, AppError> {
+        self.add_image_object_with_pixels(document_id, image_id, rect, Vec::new(), 0, 0)
+    }
+
+    /// Import an image with its decoded RGBA8 pixels attached, so it
+    /// persists in the document, can be colour-picked for the eyedropper,
+    /// and renders after a save/reload without a caller-side cache.
+    pub fn add_image_object_with_pixels(
+        &mut self,
+        document_id: DocumentId,
+        image_id: uuid::Uuid,
+        rect: Rect,
+        rgba: Vec<u8>,
+        pixel_width: u32,
+        pixel_height: u32,
+    ) -> Result<ObjectId, AppError> {
         let doc_state = self
             .documents
             .get_mut(&document_id)
@@ -1315,7 +1330,13 @@ impl Application {
         let (layer_id, layer_events) = Self::get_active_layer(doc_state)?;
 
         let object_id = ObjectId::new();
-        let geometry = Geometry::Image(ImageGeometry::new(image_id, rect));
+        let geometry = Geometry::Image(ImageGeometry::with_pixels(
+            image_id,
+            rect,
+            rgba,
+            pixel_width,
+            pixel_height,
+        ));
         doc_state
             .canvas
             .add_geometry(object_id, geometry.clone(), Some(layer_id));
@@ -1337,6 +1358,156 @@ impl Application {
             self.emit_event(event);
         }
         Ok(object_id)
+    }
+
+    /// Layer currently holding an object, if known.
+    pub fn object_layer(
+        &self,
+        document_id: DocumentId,
+        object_id: ObjectId,
+    ) -> Result<Option<LayerId>, AppError> {
+        let doc_state = self
+            .documents
+            .get(&document_id)
+            .ok_or(AppError::DocumentNotFound(document_id))?;
+        Ok(Self::find_object_layer(doc_state, object_id))
+    }
+
+    fn find_object_layer(doc_state: &DocumentState, object_id: ObjectId) -> Option<LayerId> {
+        doc_state
+            .layer_tree
+            .all_layers()
+            .iter()
+            .find(|layer| layer.object_ids.contains(&object_id))
+            .map(|layer| layer.id)
+    }
+
+    /// Move an object to another layer (context-menu "Move to layer").
+    pub fn move_object_to_layer(
+        &mut self,
+        document_id: DocumentId,
+        object_id: ObjectId,
+        new_layer_id: LayerId,
+    ) -> Result<(), AppError> {
+        let doc_state = self
+            .documents
+            .get_mut(&document_id)
+            .ok_or(AppError::DocumentNotFound(document_id))?;
+
+        if doc_state.layer_tree.get_layer(new_layer_id).is_none() {
+            return Err(AppError::DocumentNotFound(document_id));
+        }
+        let Some(old_layer_id) = Self::find_object_layer(doc_state, object_id) else {
+            return Ok(());
+        };
+        if old_layer_id == new_layer_id {
+            return Ok(());
+        }
+        let _ = doc_state.layer_tree.remove_object(old_layer_id, object_id);
+        doc_state.layer_tree.add_object(new_layer_id, object_id)?;
+        doc_state.canvas.set_object_layer(object_id, new_layer_id);
+        doc_state.modified = true;
+        drop(doc_state);
+        self.emit_event(AppEvent::DocumentModified(document_id));
+        Ok(())
+    }
+
+    /// Recolour a vector object (context-menu colour grading). Recorded
+    /// as a transform so undo/redo swap the before/after geometry.
+    /// Images have no single colour and are left unchanged.
+    pub fn set_object_color(
+        &mut self,
+        document_id: DocumentId,
+        object_id: ObjectId,
+        color: Color,
+    ) -> Result<(), AppError> {
+        let doc_state = self
+            .documents
+            .get_mut(&document_id)
+            .ok_or(AppError::DocumentNotFound(document_id))?;
+
+        let Some(before) = doc_state.canvas.geometries().get(&object_id).cloned() else {
+            return Ok(());
+        };
+        let mut after = before.clone();
+        let changed = match &mut after {
+            Geometry::Path(path) => {
+                if path.stroke.is_none() && path.fill.is_none() {
+                    false
+                } else {
+                    if let Some(stroke) = &mut path.stroke {
+                        stroke.color = color;
+                    }
+                    if path.fill.is_some() {
+                        path.fill = Some(color);
+                    }
+                    true
+                }
+            }
+            Geometry::Shape(shape) => {
+                if let Some(stroke) = &mut shape.stroke {
+                    stroke.color = color;
+                }
+                if shape.fill.is_some() {
+                    shape.fill = Some(color);
+                }
+                shape.stroke.is_some() || shape.fill.is_some()
+            }
+            Geometry::Text(text) => {
+                text.fill = Some(color);
+                true
+            }
+            _ => false,
+        };
+        if !changed {
+            return Ok(());
+        }
+        doc_state
+            .canvas
+            .add_geometry(object_id, after.clone(), None);
+        Self::record_edit(
+            doc_state,
+            EditAction::TransformObjects {
+                before: vec![(object_id, before)],
+                after: vec![(object_id, after)],
+            },
+        );
+        doc_state.modified = true;
+        drop(doc_state);
+        self.emit_event(AppEvent::DocumentModified(document_id));
+        Ok(())
+    }
+
+    /// Delete an object (context-menu Delete), undoable via EraseObjects.
+    pub fn delete_object(
+        &mut self,
+        document_id: DocumentId,
+        object_id: ObjectId,
+    ) -> Result<(), AppError> {
+        let doc_state = self
+            .documents
+            .get_mut(&document_id)
+            .ok_or(AppError::DocumentNotFound(document_id))?;
+
+        let layer_id = Self::find_object_layer(doc_state, object_id);
+        if let Some(geometry) = doc_state.canvas.remove_geometry(object_id) {
+            doc_state.canvas.remove_object_layer(object_id);
+            doc_state.canvas.deselect_object(object_id);
+            if let Some(layer_id) = layer_id {
+                let _ = doc_state.layer_tree.remove_object(layer_id, object_id);
+            }
+            Self::record_edit(
+                doc_state,
+                EditAction::EraseObjects {
+                    objects: vec![(object_id, layer_id, geometry)],
+                },
+            );
+            doc_state.modified = true;
+            drop(doc_state);
+            self.emit_event(AppEvent::ObjectDeleted(document_id, object_id));
+            self.emit_event(AppEvent::DocumentModified(document_id));
+        }
+        Ok(())
     }
 
     /// Translate a key event into input for the text tool's draft
@@ -1462,13 +1633,18 @@ impl Application {
         let root = doc_state.layer_tree.root_id();
         let children = doc_state.layer_tree.children(root);
 
-        if let Some(layer_id) = children.first() {
-            Ok((*layer_id, Vec::new()))
+        // Photoshop-like default: unselected new content lands on the
+        // TOPMOST layer (children are bottom→top), and that choice sticks.
+        if let Some(layer_id) = children.last() {
+            let layer_id = *layer_id;
+            doc_state.active_layer = Some(layer_id);
+            Ok((layer_id, Vec::new()))
         } else {
             // Create a default layer with a unique sequential name
             let layer_id = doc_state
                 .layer_tree
                 .add_layer(root, Self::unique_layer_name(doc_state))?;
+            doc_state.active_layer = Some(layer_id);
             Ok((layer_id, vec![AppEvent::LayerAdded(document_id, layer_id)]))
         }
     }

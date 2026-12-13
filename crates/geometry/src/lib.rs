@@ -704,6 +704,17 @@ pub struct ImageGeometry {
     pub rect: creative_domain::Rect,
     pub opacity: f32,
     pub transform: creative_domain::Transform2D,
+    /// Decoded RGBA8 pixels (`pixel_width * pixel_height * 4` bytes).
+    /// Carried with the geometry so imported images persist in the
+    /// document, survive save/reload, and can be colour-picked at any
+    /// point. Empty for legacy documents (rendering then relies on a
+    /// caller-side texture cache keyed by `image_id`).
+    #[serde(default)]
+    pub pixels: Vec<u8>,
+    #[serde(default)]
+    pub pixel_width: u32,
+    #[serde(default)]
+    pub pixel_height: u32,
 }
 
 impl ImageGeometry {
@@ -714,7 +725,54 @@ impl ImageGeometry {
             rect,
             opacity: 1.0,
             transform: creative_domain::Transform2D::IDENTITY,
+            pixels: Vec::new(),
+            pixel_width: 0,
+            pixel_height: 0,
         }
+    }
+
+    /// Create with decoded RGBA8 pixels attached.
+    pub fn with_pixels(
+        image_id: uuid::Uuid,
+        rect: creative_domain::Rect,
+        rgba: Vec<u8>,
+        pixel_width: u32,
+        pixel_height: u32,
+    ) -> Self {
+        Self {
+            pixels: rgba,
+            pixel_width,
+            pixel_height,
+            ..Self::new(image_id, rect)
+        }
+    }
+
+    /// Sample the RGBA colour at a world point inside the image rect.
+    /// Returns `None` outside the rect or when no pixels are stored.
+    pub fn color_at(&self, world: Point2) -> Option<creative_domain::Color> {
+        if self.pixels.is_empty() || self.pixel_width == 0 || self.pixel_height == 0 {
+            return None;
+        }
+        let w = self.rect.width();
+        let h = self.rect.height();
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        let u = (world.x - self.rect.min.x) / w;
+        let v = (world.y - self.rect.min.y) / h;
+        if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+            return None;
+        }
+        let x = ((u * self.pixel_width as f64) as u32).min(self.pixel_width - 1);
+        let y = ((v * self.pixel_height as f64) as u32).min(self.pixel_height - 1);
+        let i = ((y * self.pixel_width + x) * 4) as usize;
+        let px = self.pixels.get(i..i + 4)?;
+        Some(creative_domain::Color::new(
+            px[0] as f32 / 255.0,
+            px[1] as f32 / 255.0,
+            px[2] as f32 / 255.0,
+            px[3] as f32 / 255.0,
+        ))
     }
 
     pub fn bounding_box(&self) -> creative_domain::Rect {

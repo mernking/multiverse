@@ -56,7 +56,7 @@ pub fn slots(level: WheelLevel, active_layer: Option<LayerId>, brush_size: f32) 
         WheelLevel::Root => vec![
             Slot {
                 icon: "pen-tool",
-                label: "Pen & Brush",
+                label: "Pen",
                 action: Navigate(WheelLevel::Pen),
             },
             Slot {
@@ -103,22 +103,22 @@ pub fn slots(level: WheelLevel, active_layer: Option<LayerId>, brush_size: f32) 
         WheelLevel::Pen => vec![
             Slot {
                 icon: "pen-tool",
-                label: "Pressure Pen",
+                label: "Pressure",
                 action: Preset("Pressure Pen"),
             },
             Slot {
                 icon: "pen-line",
-                label: "Fountain Pen",
+                label: "Fountain",
                 action: Preset("Fountain Pen"),
             },
             Slot {
                 icon: "drafting-compass",
-                label: "Technical Pen",
+                label: "Technical",
                 action: Preset("Technical Pen"),
             },
             Slot {
                 icon: "ruler",
-                label: "Fixed Width",
+                label: "Fixed",
                 action: Preset("Fixed Width"),
             },
             Slot {
@@ -212,7 +212,7 @@ pub fn slots(level: WheelLevel, active_layer: Option<LayerId>, brush_size: f32) 
             },
             Slot {
                 icon: "layers-plus",
-                label: "New layer",
+                label: "New",
                 action: Msg(Some(Message::AddLayer)),
             },
             Slot {
@@ -222,7 +222,7 @@ pub fn slots(level: WheelLevel, active_layer: Option<LayerId>, brush_size: f32) 
             },
             Slot {
                 icon: "merge",
-                label: "Merge down",
+                label: "Merge",
                 action: Msg(active_layer.map(Message::MergeLayerDown)),
             },
             Slot {
@@ -232,7 +232,7 @@ pub fn slots(level: WheelLevel, active_layer: Option<LayerId>, brush_size: f32) 
             },
             Slot {
                 icon: "folder-plus",
-                label: "New group",
+                label: "Group",
                 action: Msg(Some(Message::AddLayerGroup)),
             },
             back_slot(),
@@ -261,12 +261,58 @@ pub fn slots(level: WheelLevel, active_layer: Option<LayerId>, brush_size: f32) 
             Slot {
                 icon: "grid-3x3",
                 label: "Grid",
-                action: Msg(Some(Message::ToggleGrid)),
+                action: Navigate(WheelLevel::Grids),
             },
             Slot {
                 icon: "layers",
-                label: "Layers panel",
+                label: "Panel",
                 action: Msg(Some(Message::ToggleLayersPanel)),
+            },
+            back_slot(),
+        ],
+        WheelLevel::Grids => vec![
+            Slot {
+                icon: "layout-grid",
+                label: "Square",
+                action: Msg(Some(Message::SetGridType(
+                    creative_canvas::GridType::Square,
+                ))),
+            },
+            Slot {
+                icon: "dot",
+                label: "Dot",
+                action: Msg(Some(Message::SetGridType(creative_canvas::GridType::Dot))),
+            },
+            Slot {
+                icon: "rows-3",
+                label: "Lined",
+                action: Msg(Some(Message::SetGridType(creative_canvas::GridType::Lined))),
+            },
+            Slot {
+                icon: "triangle",
+                label: "Isometric",
+                action: Msg(Some(Message::SetGridType(
+                    creative_canvas::GridType::Isometric,
+                ))),
+            },
+            Slot {
+                icon: "circle-dot",
+                label: "1-Point",
+                action: Msg(Some(Message::SetGridType(
+                    creative_canvas::GridType::OnePoint,
+                ))),
+            },
+            Slot {
+                icon: "circle-dashed",
+                label: "2-Point",
+                action: Msg(Some(Message::SetGridType(
+                    creative_canvas::GridType::TwoPoint,
+                ))),
+            },
+            Slot {
+                icon: "x",
+                label: "Off",
+                action: Msg(Some(Message::ToggleGrid)),
             },
             back_slot(),
         ],
@@ -288,14 +334,14 @@ pub fn slots(level: WheelLevel, active_layer: Option<LayerId>, brush_size: f32) 
             },
             Slot {
                 icon: "plus",
-                label: "Brush bigger",
+                label: "Bigger",
                 action: Msg(Some(Message::BrushSize(
                     (brush_size * 1.3).clamp(1.0, 64.0),
                 ))),
             },
             Slot {
                 icon: "minus",
-                label: "Brush smaller",
+                label: "Smaller",
                 action: Msg(Some(Message::BrushSize(
                     (brush_size / 1.3).clamp(1.0, 64.0),
                 ))),
@@ -315,10 +361,25 @@ pub fn level_title(level: WheelLevel) -> &'static str {
         WheelLevel::Layers => "LAYERS",
         WheelLevel::View => "VIEW",
         WheelLevel::Edit => "EDIT",
+        WheelLevel::Grids => "GRIDS",
     }
 }
 
 /// Hub subtitle: where the hub click goes.
+/// Hub icon for a submenu level (the hub shows icons, not names).
+pub fn level_icon(level: WheelLevel) -> &'static str {
+    match level {
+        WheelLevel::Root => "mouse-pointer",
+        WheelLevel::Pen => "pen-tool",
+        WheelLevel::Shapes => "shapes",
+        WheelLevel::Select => "mouse-pointer",
+        WheelLevel::Layers => "layers",
+        WheelLevel::View => "zoom-in",
+        WheelLevel::Edit => "undo",
+        WheelLevel::Grids => "grid-3x3",
+    }
+}
+
 pub fn level_subtitle(level: WheelLevel) -> &'static str {
     match level {
         WheelLevel::Root => "Right-click anywhere",
@@ -393,6 +454,7 @@ mod tests {
             WheelLevel::Layers,
             WheelLevel::View,
             WheelLevel::Edit,
+            WheelLevel::Grids,
         ] {
             let slots = slots(level, None, 4.0);
             assert!(slots.len() <= 8, "{level:?} fits one wheel");

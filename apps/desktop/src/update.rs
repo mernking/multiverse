@@ -31,6 +31,8 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
             // Pressing on the canvas dismisses the radial wheel (its job is
             // done); right-click reopens it at the cursor.
             if matches!(pointer, PointerMsg::Down(_)) {
+                state.context_menu = None;
+                ensure_image_handles(state, document);
                 state.wheel_open = false;
                 state.wheel_level = crate::message::WheelLevel::Root;
                 state.wheel_leaf = None;
@@ -248,7 +250,7 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
                             // (WheelHome).
                             let level = *level;
                             state.wheel_level = level;
-                            state.wheel_anim = state.wheel_anim.max(0.5);
+                            state.wheel_anim = 0.0;
                             state.wheel_leaf = None;
                             state.wheel_hover = None;
                         }
@@ -265,7 +267,7 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
             // dismiss any leaf panel, no click required.
             if state.wheel_level != crate::message::WheelLevel::Root {
                 state.wheel_level = crate::message::WheelLevel::Root;
-                state.wheel_anim = state.wheel_anim.max(0.5);
+                state.wheel_anim = 0.0;
             }
             state.wheel_leaf = None;
             state.wheel_hover = None;
@@ -342,11 +344,11 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
                 drag.moved = true;
                 let target = (drag.origin.0 + dx, drag.origin.1 + dy);
                 let (w, h) = state.canvas_size;
-                let max_x = if w > 180.0 { w - 90.0 } else { target.0 };
-                let max_y = if h > 180.0 { h - 90.0 } else { target.1 };
+                let max_x = if w > 260.0 { w - 115.0 } else { target.0 };
+                let max_y = if h > 260.0 { h - 115.0 } else { target.1 };
                 state.wheel_pos = (
-                    target.0.clamp(48.0, max_x.max(48.0)),
-                    target.1.clamp(36.0, max_y.max(36.0)),
+                    target.0.clamp(60.0, max_x.max(60.0)),
+                    target.1.clamp(48.0, max_y.max(48.0)),
                 );
             }
         }
@@ -380,6 +382,113 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
             if let Some(color) = pick_native_color() {
                 state.brush_color = color;
                 let _ = state.engine.set_brush_color(document, color);
+            }
+        }
+        Message::ObjectContextAt(object_id, x, y) => {
+            state.context_menu = Some((object_id, (x, y)));
+            state.wheel_open = false;
+            state.wheel_leaf = None;
+        }
+        Message::ContextClose => {
+            state.context_menu = None;
+        }
+        Message::ObjectMoveToLayer(object_id, layer_id) => {
+            let _ = state
+                .engine
+                .move_object_to_layer(document, object_id, layer_id);
+            state.context_menu = None;
+            state.status = String::from("Moved to layer");
+        }
+        Message::ObjectSetColor(object_id, color) => {
+            let _ = state.engine.set_object_color(document, object_id, color);
+            state.context_menu = None;
+        }
+        Message::ObjectPickColor(object_id) => {
+            if let Some(color) = pick_native_color() {
+                let _ = state.engine.set_object_color(document, object_id, color);
+            }
+            state.context_menu = None;
+        }
+        Message::ObjectDelete(object_id) => {
+            // Drop the cached texture if this was an image
+            if let Some(doc_state) = state.engine.document(document) {
+                if let Some(creative_geometry::Geometry::Image(image)) =
+                    doc_state.canvas.geometries().get(&object_id)
+                {
+                    state.image_handles.remove(&image.image_id);
+                }
+            }
+            let _ = state.engine.delete_object(document, object_id);
+            state.image_adjustments.remove(&object_id);
+            state.context_menu = None;
+            state.status = String::from("Deleted");
+        }
+        Message::ImageAdjust(object_id, adjustment) => {
+            state.image_adjustments.insert(object_id, adjustment);
+            rebuild_image_handle(state, document, object_id);
+        }
+        Message::SetGridType(grid_type) => {
+            if let Some(doc_state) = state.engine.document_mut(document) {
+                doc_state.canvas.set_grid_type(grid_type);
+            }
+        }
+        Message::LayerGripPress(layer_id) => {
+            let siblings = state.engine.document(document).and_then(|doc_state| {
+                doc_state
+                    .layer_tree
+                    .get_layer(layer_id)
+                    .and_then(|l| l.parent)
+                    .map(|parent| {
+                        let children = doc_state.layer_tree.children(parent);
+                        let index = children.iter().position(|id| *id == layer_id).unwrap_or(0);
+                        (index, children.len())
+                    })
+            });
+            if let Some((sibling_index, sibling_count)) = siblings {
+                state.layer_drag = Some(crate::state::LayerDrag {
+                    layer_id,
+                    start_y: None,
+                    last_y: 0.0,
+                    sibling_index,
+                    sibling_count,
+                    moved: false,
+                });
+            }
+        }
+        Message::LayerGripDrag(y) => {
+            if let Some(drag) = &mut state.layer_drag {
+                drag.last_y = y;
+                let start_y = match drag.start_y {
+                    Some(v) => v,
+                    None => {
+                        drag.start_y = Some(y);
+                        return iced::Task::none();
+                    }
+                };
+                if !drag.moved && (y - start_y).abs() < 6.0 {
+                    return iced::Task::none();
+                }
+                drag.moved = true;
+            }
+        }
+        Message::LayerGripRelease => {
+            if let Some(drag) = state.layer_drag.take() {
+                if drag.moved {
+                    if let Some(start_y) = drag.start_y {
+                        let target = layer_drag_target(
+                            drag.sibling_index,
+                            drag.sibling_count,
+                            start_y,
+                            drag.last_y,
+                        );
+                        if target != drag.sibling_index {
+                            if let Some(doc_state) = state.engine.document_mut(document) {
+                                let _ = doc_state.layer_tree.reorder_layer(drag.layer_id, target);
+                            }
+                            state.status = format!("Layer moved to position {}", target + 1);
+                        }
+                    }
+                }
             }
         }
         Message::ToggleLayerVisible(layer_id) => {
@@ -423,6 +532,7 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
             if let Some(doc_state) = state.engine.document_mut(document) {
                 let _ = doc_state.layer_tree.delete_layer(layer_id);
             }
+            prune_active_layer(state, document);
         }
         Message::DuplicateLayer(layer_id) => {
             if let Some(doc_state) = state.engine.document_mut(document) {
@@ -433,6 +543,7 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
             if let Some(doc_state) = state.engine.document_mut(document) {
                 let _ = doc_state.layer_tree.merge_down(layer_id);
             }
+            prune_active_layer(state, document);
         }
         Message::FlattenVisibleLayers => {
             if let Some(doc_state) = state.engine.document_mut(document) {
@@ -537,12 +648,13 @@ pub fn update(state: &mut AppState, message: Message) -> iced::Task<Message> {
             // press reaches the engine (e.g. cancelling a text draft).
             if pressed
                 && key == creative_input::Key::Escape
-                && (state.wheel_open || state.palette_open)
+                && (state.wheel_open || state.palette_open || state.context_menu.is_some())
             {
                 state.wheel_open = false;
                 state.wheel_leaf = None;
                 state.wheel_hover = None;
                 state.palette_open = false;
+                state.context_menu = None;
                 return iced::Task::none();
             }
             let raw = RawKeyEvent {
@@ -670,11 +782,11 @@ fn sync_brush(state: &mut AppState, document: creative_domain::DocumentId) {
 /// Clamp a wheel centre so the hub and slots stay reachable on screen.
 fn clamp_wheel_pos(state: &AppState, x: f32, y: f32) -> (f32, f32) {
     let (w, h) = state.canvas_size;
-    let max_x = if w > 180.0 { w - 90.0 } else { x };
-    let max_y = if h > 180.0 { h - 90.0 } else { y };
+    let max_x = if w > 260.0 { w - 115.0 } else { x };
+    let max_y = if h > 260.0 { h - 115.0 } else { y };
     (
-        x.clamp(48.0, max_x.max(48.0)),
-        y.clamp(36.0, max_y.max(36.0)),
+        x.clamp(60.0, max_x.max(60.0)),
+        y.clamp(48.0, max_y.max(48.0)),
     )
 }
 
@@ -712,6 +824,172 @@ fn apply_floating_drag(
         canvas_size.0,
         canvas_size.1,
     );
+}
+
+/// Target sibling index for a layer grip drag: rows are 38px + 1px spacing,
+/// the list is top-first while sibling indices are bottom→top, so dragging
+/// UP raises the layer (index grows).
+pub fn layer_drag_target(
+    sibling_index: usize,
+    sibling_count: usize,
+    start_y: f32,
+    last_y: f32,
+) -> usize {
+    if sibling_count == 0 {
+        return 0;
+    }
+    let steps = ((start_y - last_y) / 39.0).round() as i32;
+    (sibling_index as i32 + steps).clamp(0, sibling_count.saturating_sub(1) as i32) as usize
+}
+
+/// Keep `active_layer` pointing at a real layer after deletions/merges:
+/// deleting the selected layer used to leave it dangling, which collapsed
+/// the properties section and hid panel features. Falls back to the
+/// topmost remaining layer (Photoshop-like).
+fn prune_active_layer(state: &mut AppState, document: creative_domain::DocumentId) {
+    let replacement = {
+        let Some(doc_state) = state.engine.document(document) else {
+            return;
+        };
+        let root = doc_state.layer_tree.root_id();
+        // Drop multi-selections pointing at layers that no longer exist.
+        let tree = &doc_state.layer_tree;
+        state
+            .selected_layers
+            .retain(|id| tree.get_layer(*id).is_some());
+        let still_valid = state
+            .active_layer
+            .map(|id| tree.get_layer(id).is_some())
+            .unwrap_or(false);
+        if still_valid {
+            return;
+        }
+        tree.render_layers()
+            .into_iter()
+            .rev()
+            .find(|l| l.id != root)
+            .map(|l| l.id)
+    };
+    state.active_layer = replacement;
+    if let Some(doc_state) = state.engine.document_mut(document) {
+        doc_state.active_layer = replacement;
+    }
+}
+
+/// Build texture-cache entries for any image geometry that carries pixels
+/// but has no cache entry yet (e.g. after a document reload).
+fn ensure_image_handles(state: &mut AppState, document: creative_domain::DocumentId) {
+    let missing: Vec<(uuid::Uuid, Vec<u8>, u32, u32)> = {
+        let Some(doc_state) = state.engine.document(document) else {
+            return;
+        };
+        doc_state
+            .canvas
+            .geometries()
+            .values()
+            .filter_map(|g| match g {
+                creative_geometry::Geometry::Image(image)
+                    if !image.pixels.is_empty()
+                        && image.pixel_width > 0
+                        && !state.image_handles.contains_key(&image.image_id) =>
+                {
+                    Some((
+                        image.image_id,
+                        image.pixels.clone(),
+                        image.pixel_width,
+                        image.pixel_height,
+                    ))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    for (image_id, rgba, w, h) in missing {
+        let handle = iced::widget::image::Handle::from_rgba(w, h, rgba.clone());
+        state.image_handles.insert(
+            image_id,
+            ImageEntry {
+                handle,
+                rgba: Arc::from(rgba.as_slice()),
+                width: w,
+                height: h,
+            },
+        );
+    }
+}
+
+/// Rebuild an image's cached texture from its original pixels with the
+/// current colour-grading adjustment applied.
+fn rebuild_image_handle(
+    state: &mut AppState,
+    document: creative_domain::DocumentId,
+    object_id: creative_domain::ObjectId,
+) {
+    let image_id = {
+        let Some(doc_state) = state.engine.document(document) else {
+            return;
+        };
+        match doc_state.canvas.geometries().get(&object_id) {
+            Some(creative_geometry::Geometry::Image(image)) => image.image_id,
+            _ => return,
+        }
+    };
+    let adjustment = state
+        .image_adjustments
+        .get(&object_id)
+        .copied()
+        .unwrap_or_default();
+    let Some((rgba, w, h)) = state
+        .image_handles
+        .get(&image_id)
+        .map(|e| (e.rgba.clone(), e.width, e.height))
+    else {
+        return;
+    };
+    let adjusted = apply_adjustment(&rgba, &adjustment);
+    let handle = iced::widget::image::Handle::from_rgba(w, h, adjusted);
+    if let Some(slot) = state.image_handles.get_mut(&image_id) {
+        slot.handle = handle;
+    }
+}
+
+/// Apply saturation/brightness/tint grading to RGBA8 pixels.
+pub fn apply_adjustment(rgba: &[u8], adj: &crate::state::ImageAdjustment) -> Vec<u8> {
+    let mut out = Vec::with_capacity(rgba.len());
+    for px in rgba.chunks_exact(4) {
+        let (r, g, b) = (
+            px[0] as f32 / 255.0,
+            px[1] as f32 / 255.0,
+            px[2] as f32 / 255.0,
+        );
+        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let sat = adj.saturation.clamp(0.0, 2.0);
+        let bright = adj.brightness.clamp(-1.0, 1.0);
+        let apply = |c: f32, tint: f32| {
+            let graded = lum + (c - lum) * sat + bright + tint;
+            (graded.clamp(0.0, 1.0) * 255.0).round() as u8
+        };
+        out.push(apply(r, adj.tint_r.clamp(-0.5, 0.5)));
+        out.push(apply(g, adj.tint_g.clamp(-0.5, 0.5)));
+        out.push(apply(b, adj.tint_b.clamp(-0.5, 0.5)));
+        out.push(px[3]);
+    }
+    out
+}
+
+/// Downscale RGBA pixels so the longest side fits `max_dim` (stored image
+/// payloads stay a sane size in the JSON document format).
+fn downscale_rgba(rgba: &[u8], width: u32, height: u32, max_dim: u32) -> (Vec<u8>, u32, u32) {
+    if width.max(height) <= max_dim || width == 0 || height == 0 {
+        return (rgba.to_vec(), width, height);
+    }
+    let Some(buffer) = image::RgbaImage::from_raw(width, height, rgba.to_vec()) else {
+        return (rgba.to_vec(), width, height);
+    };
+    let img = image::DynamicImage::ImageRgba8(buffer);
+    let resized = img.resize(max_dim, max_dim, image::imageops::FilterType::Lanczos3);
+    let (w, h) = (resized.width(), resized.height());
+    (resized.to_rgba8().into_raw(), w, h)
 }
 
 /// Keep the engine renderer viewport in sync with the canvas widget size
@@ -849,19 +1127,28 @@ fn handle_media_ready(
         )
     };
 
-    match state.engine.add_image_object(document, image_id, rect) {
+    // Store pixels with the geometry (capped at 1024px) so the image
+    // persists in the document and the eyedropper can sample it.
+    let (stored_rgba, stored_w, stored_h) =
+        downscale_rgba(&payload.rgba, payload.width, payload.height, 1024);
+    match state.engine.add_image_object_with_pixels(
+        document,
+        image_id,
+        rect,
+        stored_rgba.clone(),
+        stored_w,
+        stored_h,
+    ) {
         Ok(_) => {
-            let handle = iced::widget::image::Handle::from_rgba(
-                payload.width,
-                payload.height,
-                payload.rgba.to_vec(),
-            );
+            let handle =
+                iced::widget::image::Handle::from_rgba(stored_w, stored_h, stored_rgba.clone());
             state.image_handles.insert(
                 image_id,
                 ImageEntry {
                     handle,
-                    width: payload.width,
-                    height: payload.height,
+                    rgba: Arc::from(stored_rgba.as_slice()),
+                    width: stored_w,
+                    height: stored_h,
                 },
             );
             state.status = if payload.is_video {
@@ -929,6 +1216,60 @@ mod tests {
             (1280.0, 800.0),
         );
         assert_eq!(pos, (200.0, 200.0));
+    }
+
+    #[test]
+    fn layer_drag_target_directions_and_clamps() {
+        use super::layer_drag_target;
+        // Drag up 39px (one row) raises by one (bottom→top index grows).
+        assert_eq!(layer_drag_target(1, 4, 200.0, 161.0), 2);
+        // Drag down one row lowers by one.
+        assert_eq!(layer_drag_target(1, 4, 200.0, 239.0), 0);
+        // Small wobble (< half a row) keeps position.
+        assert_eq!(layer_drag_target(1, 4, 200.0, 190.0), 1);
+        // Clamped at both ends; single layer never moves.
+        assert_eq!(layer_drag_target(3, 4, 200.0, -500.0), 3);
+        assert_eq!(layer_drag_target(0, 4, 200.0, 900.0), 0);
+        assert_eq!(layer_drag_target(0, 1, 200.0, -500.0), 0);
+    }
+
+    #[test]
+    fn adjustment_identity_saturation_and_tint() {
+        use super::apply_adjustment;
+        use crate::state::ImageAdjustment;
+        let px = [200u8, 100, 50, 255];
+        // Identity keeps pixels untouched.
+        assert_eq!(
+            apply_adjustment(&px, &ImageAdjustment::default()),
+            px.to_vec()
+        );
+        // Zero saturation -> luminance grey on every channel.
+        let grey = apply_adjustment(
+            &px,
+            &ImageAdjustment {
+                saturation: 0.0,
+                ..Default::default()
+            },
+        );
+        assert_eq!(grey[0], grey[1]);
+        assert_eq!(grey[1], grey[2]);
+        assert!(
+            grey[0] > 100 && grey[0] < 140,
+            "luminance of (200,100,50) ~118, got {}",
+            grey[0]
+        );
+        // Positive red tint pushes R up (clamped), others unchanged-ish.
+        let tinted = apply_adjustment(
+            &px,
+            &ImageAdjustment {
+                tint_r: 0.2,
+                ..Default::default()
+            },
+        );
+        assert_eq!(tinted[0], 251);
+        assert_eq!(tinted[1], 100);
+        // Alpha preserved.
+        assert_eq!(tinted[3], 255);
     }
 
     #[test]

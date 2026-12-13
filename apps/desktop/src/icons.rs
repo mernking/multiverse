@@ -43,6 +43,7 @@ icons! {
     "palette", "sliders-horizontal", "shapes", "triangle", "undo-2", "redo-2",
     "pen-line", "drafting-compass", "highlighter", "spray-can",
     "arrow-left", "chevron-up", "grip-vertical", "layers-plus", "move", "lasso",
+    "dot", "rows-3", "circle-dot", "circle-dashed", "locate-fixed", "layout-grid",
 }
 
 /// Registry cache

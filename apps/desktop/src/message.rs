@@ -1,7 +1,7 @@
 //! Messages for the Creative Engine desktop application.
 
 use creative_canvas::Tool;
-use creative_domain::{Color, LayerId, Point2};
+use creative_domain::{Color, LayerId, ObjectId, Point2};
 
 use std::sync::Arc;
 
@@ -32,6 +32,7 @@ pub enum WheelLevel {
     Layers,
     View,
     Edit,
+    Grids,
 }
 
 /// Leaf panels that spread out beside the wheel instead of flipping it
@@ -180,6 +181,28 @@ pub enum Message {
     SplashWindow(Option<iced::window::Id>),
     /// Monitor size arrived (to centre the main window)
     SplashMonitor(Option<iced::Size>),
+    /// Right-click on a canvas object: open its context menu there
+    ObjectContextAt(ObjectId, f32, f32),
+    /// Dismiss the object context menu
+    ContextClose,
+    /// Move an object to another layer (context menu)
+    ObjectMoveToLayer(ObjectId, LayerId),
+    /// Recolour a vector object (context menu)
+    ObjectSetColor(ObjectId, Color),
+    /// Recolour an object picked with the native colour dialog
+    ObjectPickColor(ObjectId),
+    /// Delete an object (context menu)
+    ObjectDelete(ObjectId),
+    /// Apply colour grading to an imported image (context menu sliders)
+    ImageAdjust(ObjectId, crate::state::ImageAdjustment),
+    /// Set the drawing grid type (square/dot/lined/isometric/perspective)
+    SetGridType(creative_canvas::GridType),
+    /// Press on a layer row's drag grip (before the eye icon)
+    LayerGripPress(LayerId),
+    /// Drag the layer grip vertically to a new screen y
+    LayerGripDrag(f32),
+    /// Release the layer grip drag (commits the reorder)
+    LayerGripRelease,
     /// Open the media import dialog (images and videos)
     ImportMedia,
     /// Processed media ready to place on the canvas

@@ -111,6 +111,27 @@ pub fn to_iced(color: creative_domain::Color) -> Color {
     }
 }
 
+/// Fully opaque panel style for the layers panel. The translucent
+/// `panel_style` background could vanish entirely inside the window
+/// stack (canvas layer interaction) — a solid fill cannot.
+pub fn panel_solid_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgb(0.99, 0.98, 0.95))),
+        border: Border {
+            color: PANEL_BORDER,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        text_color: Some(TEXT),
+        shadow: iced::Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.10),
+            offset: iced::Vector::new(-2.0, 0.0),
+            blur_radius: 8.0,
+        },
+        snap: false,
+    }
+}
+
 /// Panel header style
 pub fn panel_header_style(_theme: &Theme) -> container::Style {
     container::Style {

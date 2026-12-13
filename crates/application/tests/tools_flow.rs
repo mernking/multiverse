@@ -376,3 +376,165 @@ fn brush_smoothing_syncs_to_canvas() {
     let brush_id = state.active_brush.unwrap();
     assert!((state.brush_engine.get_preset(brush_id).unwrap().smoothing - 0.9).abs() < 1.0e-6);
 }
+
+#[test]
+fn eyedropper_samples_image_pixels() {
+    let mut app = Application::new(AppConfig::default()).unwrap();
+    let doc = app.create_document("test", None).unwrap();
+    app.resize(doc, 1280, 800, 1.0).unwrap();
+
+    // 2x2 image: red, green / blue, yellow (RGBA8)
+    let pixels = vec![
+        255, 0, 0, 255, 0, 255, 0, 255, //
+        0, 0, 255, 255, 255, 255, 0, 255,
+    ];
+    let vp = creative_canvas::Viewport {
+        width: 1280,
+        height: 800,
+        scale_factor: 1.0,
+    };
+    let centre = app
+        .document(doc)
+        .unwrap()
+        .canvas
+        .screen_to_world(Point2::new(640.0, 400.0), vp);
+    let rect = creative_domain::Rect::new(
+        Point2::new(centre.x - 500.0, centre.y - 400.0),
+        Point2::new(centre.x + 500.0, centre.y + 400.0),
+    );
+    app.add_image_object_with_pixels(doc, uuid::Uuid::new_v4(), rect, pixels, 2, 2)
+        .unwrap();
+
+    // Sample at centre + (-250, -200) = top-left quadrant = red.
+    let sample_world = Point2::new(centre.x - 250.0, centre.y - 200.0);
+    let sample_screen = app
+        .document(doc)
+        .unwrap()
+        .canvas
+        .world_to_screen(sample_world, vp);
+    app.set_brush_color(doc, Color::BLACK).unwrap();
+    app.set_tool(doc, Tool::Eyedropper).unwrap();
+    let _ = app.handle_pointer_event(
+        doc,
+        pointer(PointerEventType::Down, sample_screen.x, sample_screen.y, 1),
+    );
+    let _ = app.handle_pointer_event(
+        doc,
+        pointer(PointerEventType::Up, sample_screen.x, sample_screen.y, 0),
+    );
+
+    let state = app.document(doc).unwrap();
+    let preset = state
+        .brush_engine
+        .get_preset(state.active_brush.expect("active brush"))
+        .unwrap();
+    assert_eq!(
+        preset.color,
+        Color::new(1.0, 0.0, 0.0, 1.0),
+        "eyedropper must sample the actual image pixel, not just drawn strokes"
+    );
+}
+
+#[test]
+fn move_recolor_and_delete_object() {
+    let mut app = Application::new(AppConfig::default()).unwrap();
+    let doc = app.create_document("test", None).unwrap();
+    app.resize(doc, 1280, 800, 1.0).unwrap();
+
+    app.set_tool(doc, Tool::Pen).unwrap();
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Down, 600.0, 300.0, 1));
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Move, 640.0, 300.0, 1));
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Up, 640.0, 300.0, 0));
+
+    let object_id = *app
+        .document(doc)
+        .unwrap()
+        .canvas
+        .geometries()
+        .keys()
+        .next()
+        .expect("one stroke");
+    let first_layer = app
+        .object_layer(doc, object_id)
+        .unwrap()
+        .expect("on a layer");
+
+    let second_layer = {
+        let state = app.document_mut(doc).unwrap();
+        let root = state.layer_tree.root_id();
+        state.layer_tree.add_layer(root, "Layer 2").unwrap()
+    };
+    app.move_object_to_layer(doc, object_id, second_layer)
+        .unwrap();
+    assert_eq!(
+        app.object_layer(doc, object_id).unwrap(),
+        Some(second_layer)
+    );
+    assert_ne!(app.object_layer(doc, object_id).unwrap(), Some(first_layer));
+
+    let red = Color::new(1.0, 0.0, 0.0, 1.0);
+    app.set_object_color(doc, object_id, red).unwrap();
+    let geom = app
+        .document(doc)
+        .unwrap()
+        .canvas
+        .geometries()
+        .get(&object_id)
+        .unwrap();
+    match geom {
+        Geometry::Path(path) => {
+            let c = path.stroke.as_ref().map(|s| s.color).or(path.fill);
+            assert_eq!(c, Some(red), "recolour applies to the stroke");
+        }
+        _ => panic!("expected path stroke"),
+    }
+
+    app.delete_object(doc, object_id).unwrap();
+    assert!(!app
+        .document(doc)
+        .unwrap()
+        .canvas
+        .geometries()
+        .contains_key(&object_id));
+    assert_eq!(app.object_layer(doc, object_id).unwrap(), None);
+}
+
+#[test]
+fn new_content_defaults_to_topmost_layer() {
+    let mut app = Application::new(AppConfig::default()).unwrap();
+    let doc = app.create_document("test", None).unwrap();
+    app.resize(doc, 1280, 800, 1.0).unwrap();
+
+    // Add a second layer; topmost in render order (bottom→top) is last.
+    let top = {
+        let state = app.document_mut(doc).unwrap();
+        let root = state.layer_tree.root_id();
+        state.layer_tree.add_layer(root, "Layer 2").unwrap()
+    };
+
+    // Draw with NO layer selected in the engine: must land on topmost.
+    app.document_mut(doc).unwrap().active_layer = None;
+    app.set_tool(doc, Tool::Pen).unwrap();
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Down, 600.0, 300.0, 1));
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Move, 640.0, 310.0, 1));
+    let _ = app.handle_pointer_event(doc, pointer(PointerEventType::Up, 640.0, 310.0, 0));
+
+    let object_id = *app
+        .document(doc)
+        .unwrap()
+        .canvas
+        .geometries()
+        .keys()
+        .next()
+        .unwrap();
+    assert_eq!(app.object_layer(doc, object_id).unwrap(), Some(top));
+
+    // Render order is bottom→top: topmost layer is last.
+    let order = app
+        .document(doc)
+        .unwrap()
+        .layer_tree
+        .render_order()
+        .to_vec();
+    assert_eq!(*order.last().unwrap(), top);
+}
